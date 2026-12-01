@@ -28,7 +28,7 @@ public class ImgServiceImpl implements ImgService {
     private static final String AVATAR_DIRECTORY = "avatars"; // 头像目录
     private static final String BG_DIRECTORY = "backgrounds"; // 背景目录
     private static final String IMG_DIRECTORY = "images"; // 文章内图片目录
-    private static final String DEFAULT_AVATAR = "/img/default01.jpg";
+    private static final String DEFAULT_AVATAR = "/img/default.jpg";
 
     @Autowired
     private FileStorageService fileStorageService;
