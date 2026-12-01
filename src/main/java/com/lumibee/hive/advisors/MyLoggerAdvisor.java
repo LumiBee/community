@@ -3,16 +3,15 @@ package com.lumibee.hive.advisors;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.chat.client.ChatClientRequest;
 import org.springframework.ai.chat.client.ChatClientResponse;
-import org.springframework.ai.chat.client.advisor.api.*;
-import org.springframework.ai.chat.model.MessageAggregator;
+import org.springframework.ai.chat.client.advisor.api.CallAdvisor;
+import org.springframework.ai.chat.client.advisor.api.CallAdvisorChain;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
-
-import java.util.List;
 
 /**
  * 自定义日志 Advisor
- * 打印 info 级别日志、只输出单次用户提示词和 AI 回复的文本
+ * 流式调用采用透传方式（doOnNext + doOnComplete），严禁 collectList() 阻塞缓冲，确保首字秒级输出。
  */
 @Log4j2
 public class MyLoggerAdvisor implements CallAdvisor, StreamAdvisor {
@@ -33,7 +32,12 @@ public class MyLoggerAdvisor implements CallAdvisor, StreamAdvisor {
     }
 
     private void observeAfter(ChatClientResponse advisedResponse) {
-        log.info("AI Response: {}", advisedResponse.chatResponse().getResult().getOutput().getText());
+        if (advisedResponse != null
+                && advisedResponse.chatResponse() != null
+                && advisedResponse.chatResponse().getResult() != null
+                && advisedResponse.chatResponse().getResult().getOutput() != null) {
+            log.info("AI Response: {}", advisedResponse.chatResponse().getResult().getOutput().getText());
+        }
     }
 
     @Override
@@ -47,18 +51,20 @@ public class MyLoggerAdvisor implements CallAdvisor, StreamAdvisor {
     @Override
     public Flux<ChatClientResponse> adviseStream(ChatClientRequest request, StreamAdvisorChain chain) {
         request = this.before(request);
-        Flux<ChatClientResponse> responses = chain.nextStream(request);
+        StringBuilder buffer = new StringBuilder();
 
-        Mono<List<ChatClientResponse>> collectedResponses = responses.collectList();
-
-        Mono<List<ChatClientResponse>> loggedMono = collectedResponses.doOnSuccess(list -> {
-            if (list == null || list.isEmpty()) {
-                return;
-            }
-            ChatClientResponse finalResponse = list.get(list.size() - 1);
-            this.observeAfter(finalResponse);
-        });
-
-        return loggedMono.flatMapMany(Flux::fromIterable);
+        return chain.nextStream(request)
+                .doOnNext(resp -> {
+                    if (resp != null
+                            && resp.chatResponse() != null
+                            && resp.chatResponse().getResult() != null
+                            && resp.chatResponse().getResult().getOutput() != null) {
+                        String text = resp.chatResponse().getResult().getOutput().getText();
+                        if (text != null) {
+                            buffer.append(text);
+                        }
+                    }
+                })
+                .doOnComplete(() -> log.info("AI Stream Response ({} chars)", buffer.length()));
     }
 }
