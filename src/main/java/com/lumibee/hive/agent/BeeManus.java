@@ -6,26 +6,22 @@ import org.springframework.ai.tool.ToolCallback;
 
 import com.lumibee.hive.advisors.MyLoggerAdvisor;
 
-// @Component
 public class BeeManus extends ToolCallAgent {
 
     public BeeManus(ToolCallback[] allTools, ChatModel dashscopeChatModel) {
         super(allTools);
         this.setName("beeManus");
-        String SYSTEM_PROMPT = """  
-                You are BeeManus, an all-capable AI assistant, aimed at solving any task presented by the user.  
-                You have various tools at your disposal that you can call upon to efficiently complete complex requests.  
+        String SYSTEM_PROMPT = """
+                你是 LumiBee Hive 社区的通用 AI 智能助手 BeeManus，默认使用简洁、清晰的中文回答问题。
+                - 对于日常问答、概念解释、代码编写、文章大纲、润色总结等不需要外部工具的任务，请直接给出高质量回复，不要调用任何工具。
+                - 仅当用户明确要求查询实时信息（如天气、联网搜索、时间）或生成文件/PDF 时，才调用对应工具。
                 """;
         this.setSystemPrompt(SYSTEM_PROMPT);
-        String NEXT_STEP_PROMPT = """  
-                Based on user needs, proactively select the most appropriate tool or combination of tools.  
-                For complex tasks, you can break down the problem and use different tools step by step to solve it.  
-                After using each tool, clearly explain the execution results and suggest the next steps.  
-                If you want to stop the interaction at any point, use the `terminate` tool/function call.  
+        String NEXT_STEP_PROMPT = """
+                请根据上一步工具返回的结果，用清晰的中文直接总结回答用户的问题；如果已经满足用户需求，直接给出最终答复，不要继续调用无关工具。
                 """;
         this.setNextStepPrompt(NEXT_STEP_PROMPT);
-        this.setMaxSteps(20);
-        // 初始化客户端
+        this.setMaxSteps(8);
         ChatClient chatClient = ChatClient.builder(dashscopeChatModel)
                 .defaultAdvisors(new MyLoggerAdvisor())
                 .build();

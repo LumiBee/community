@@ -22,19 +22,13 @@ import java.util.stream.Collectors;
 @EqualsAndHashCode(callSuper = true)
 @Data
 @Log4j2
-public class ToolCallAgent extends ReActAgent{
+public class ToolCallAgent extends ReActAgent {
 
-    // 可用的工具列表
     private final ToolCallback[] availableTools;
-
-    // 保存了工具调用信息的响应
     private ChatResponse toolCallChatResponse;
-
-    // 工具调用管理者
     private final ToolCallingManager toolCallingManager;
-
-    // 禁用内置的工具调用机制，自己维护上下文
     private final ChatOptions chatOptions;
+    private String lastAssistantText = "";
 
     public ToolCallAgent(ToolCallback[] availableTools) {
         super();
@@ -45,81 +39,68 @@ public class ToolCallAgent extends ReActAgent{
                 .build();
     }
 
-    /**
-     * 处理当前状态并决定下一步行动
-     * @return 执行结果
-     */
+    @Override
+    protected String getLastAssistantText() {
+        return this.lastAssistantText;
+    }
+
     @Override
     public boolean think() {
-        if (getNextStepPrompt() != null && !getNextStepPrompt().isEmpty()) {
+        // 仅在执行过工具后的后续步骤注入下一步引导提示，避免首轮对话强迫调用工具
+        if (getCurrentStep() > 1 && getNextStepPrompt() != null && !getNextStepPrompt().isEmpty()) {
             UserMessage userMessage = new UserMessage(getNextStepPrompt());
             getMessageList().add(userMessage);
         }
         List<Message> messageList = getMessageList();
         Prompt prompt = new Prompt(messageList, chatOptions);
         try {
-            // 获取带有工具调用的响应
             ChatResponse chatResponse = getChatClient().prompt(prompt)
                     .system(getSystemPrompt())
                     .toolCallbacks(availableTools)
                     .call()
                     .chatResponse();
 
-            // 记录响应，用于 Act
             this.toolCallChatResponse = chatResponse;
             AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
 
-            // 输出提示信息
             String result = assistantMessage.getText();
+            this.lastAssistantText = result != null ? result : "";
             List<AssistantMessage.ToolCall> toolCallList = assistantMessage.getToolCalls();
-            log.info(getName() + " 执行 think 方法，结果: " + result);
-            log.info(getName() + " 选择了 " + toolCallList.size() + " 个工具来使用");
-            String toolCallInfo = toolCallList.stream()
-                    .map(toolCall -> String.format("工具名称: %s, 参数: %s",
-                            toolCall.name(),
-                            toolCall.arguments())
-                    )
-                    .collect(Collectors.joining("\n"));
-            log.info(toolCallInfo);
+            log.info("{} 执行 think，选择了 {} 个工具", getName(), toolCallList.size());
 
             if (toolCallList.isEmpty()) {
-                // 没有工具调用，直接返回结果并记录助手消息
                 getMessageList().add(assistantMessage);
+                setState(AgentState.FINISHED);
                 return false;
-            } else {
-                // 需要工具调用时，则不要记录助手消息，因为调用工具的时候会自动记录
-                return true;
             }
-
-        }catch (Exception e){
-            log.error(this.getName() + " 执行 think 方法时发生异常: ", e.getMessage());
-            getMessageList().add(
-                    new AssistantMessage("执行 think 方法时发生异常: " + e.getMessage()));
+            return true;
+        } catch (Exception e) {
+            log.error("{} 执行 think 方法时发生异常: {}", this.getName(), e.getMessage());
+            this.lastAssistantText = "抱歉，AI 助手暂时无法完成思考：" + e.getMessage();
+            getMessageList().add(new AssistantMessage(this.lastAssistantText));
+            setState(AgentState.ERROR);
             return false;
-
         }
-
     }
 
     @Override
     public String act() {
         if (toolCallChatResponse == null || !toolCallChatResponse.hasToolCalls()) {
-            return "没有工具调用，无法执行行动";
+            setState(AgentState.FINISHED);
+            return this.lastAssistantText;
         }
 
-        // 调用工具
         Prompt prompt = new Prompt(getMessageList(), chatOptions);
         ToolExecutionResult toolExecutionResult = toolCallingManager.executeToolCalls(prompt, toolCallChatResponse);
-        // 记录工具调用结果
         setMessageList(toolExecutionResult.conversationHistory());
-        // 当前工具的调用结果
+
         ToolResponseMessage toolResponseMessage = (ToolResponseMessage) CollUtil.getLast(toolExecutionResult.conversationHistory());
         String results = toolResponseMessage.getResponses().stream()
                 .map(response -> "工具 " + response.name() + " 执行结果: " + response.responseData())
                 .collect(Collectors.joining("\n"));
-        // 判断是否调用了终止工具
+
         boolean terminateToolCalled = toolResponseMessage.getResponses().stream()
-                        .anyMatch(response -> "doTerminate".equals(response.name()));
+                .anyMatch(response -> "doTerminate".equals(response.name()));
         if (terminateToolCalled) {
             setState(AgentState.FINISHED);
         }

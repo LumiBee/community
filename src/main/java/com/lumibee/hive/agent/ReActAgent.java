@@ -11,7 +11,7 @@ public abstract class ReActAgent extends BaseAgent {
      * 代理的思考方法
      * 子类需要实现具体的思考逻辑
      *
-     * @return 是否继续思考 true 表示继续思考，false 表示停止思考
+     * @return 是否继续执行工具行动：true 表示需要执行 act()，false 表示已完成思考直接输出最终回复
      */
     public abstract boolean think();
 
@@ -23,16 +23,25 @@ public abstract class ReActAgent extends BaseAgent {
      */
     public abstract String act();
 
+    /**
+     * 当无需调用工具时返回模型的最终文本答复。
+     */
+    protected String getLastAssistantText() {
+        return "";
+    }
+
     @Override
     public String step() {
         try {
             boolean shouldAct = think();
             if (!shouldAct) {
-                return "思考完成 - 不需要进一步行动";
+                setState(AgentState.FINISHED);
+                String finalText = getLastAssistantText();
+                return (finalText != null && !finalText.isBlank()) ? finalText : "已完成回复。";
             }
             return act();
-        }catch (Exception e){
-            e.printStackTrace();
+        } catch (Exception e) {
+            setState(AgentState.ERROR);
             return "步骤执行失败: " + e.getMessage();
         }
     }

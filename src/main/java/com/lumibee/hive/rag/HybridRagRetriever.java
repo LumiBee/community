@@ -103,6 +103,13 @@ public class HybridRagRetriever {
                     buildSearchRequest(question, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression));
         }
 
+        // 若高阈值未命中（如"总结核心内容/提炼结论"等泛化总结类问题），自动放宽阈值回退召回
+        if (primaryCandidates.isEmpty() && secondaryCandidates.isEmpty()) {
+            primaryCandidates = safeSearch(
+                    vectorStore,
+                    buildSearchRequest(question, candidateK, 0.0, filterExpression));
+        }
+
         // 3. 去重合并候选文档，同时保留各路向量排名
         Map<String, Document> docByKey = new LinkedHashMap<>();
         Map<String, Integer> primaryRank = new HashMap<>();
