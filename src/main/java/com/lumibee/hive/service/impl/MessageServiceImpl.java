@@ -54,6 +54,12 @@ public class MessageServiceImpl implements MessageService {
             throw new IllegalArgumentException("不能给自己发送私信");
         }
 
+        // 仅允许向已关注用户发起私信；若双方已有历史会话则允许直接回复
+        boolean isFollowing = userService.isFollowing(receiver.getId(), senderId);
+        if (!isFollowing && privateMessageMapper.countConversationMessages(senderId, receiver.getId()) <= 0) {
+            throw new IllegalArgumentException("仅支持向已关注的用户发起私信");
+        }
+
         User sender = userService.selectById(senderId);
 
         PrivateMessage entity = new PrivateMessage();

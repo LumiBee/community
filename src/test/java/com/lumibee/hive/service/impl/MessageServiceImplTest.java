@@ -55,6 +55,7 @@ class MessageServiceImplTest {
     @Test
     void sendMessageByUsernameShouldSucceed() {
         when(userService.selectByName("bob")).thenReturn(bob);
+        when(userService.isFollowing(2L, 1L)).thenReturn(true);
         when(userService.selectById(1L)).thenReturn(alice);
         when(privateMessageMapper.insert(any(PrivateMessage.class))).thenAnswer(inv -> {
             PrivateMessage msg = inv.getArgument(0);
@@ -69,6 +70,35 @@ class MessageServiceImplTest {
         assertEquals("bob", dto.getReceiverName());
         assertEquals("你好 Bob", dto.getContent());
         verify(privateMessageMapper).insert(any(PrivateMessage.class));
+    }
+
+    @Test
+    void sendMessageToUnfollowedUserWithoutHistoryShouldThrow() {
+        when(userService.selectById(2L)).thenReturn(bob);
+        when(userService.isFollowing(2L, 1L)).thenReturn(false);
+        when(privateMessageMapper.countConversationMessages(1L, 2L)).thenReturn(0L);
+
+        IllegalArgumentException ex = assertThrows(
+                IllegalArgumentException.class,
+                () -> messageService.sendMessage(1L, 2L, null, "陌生人消息"));
+        assertTrue(ex.getMessage().contains("仅支持向已关注的用户发起私信"));
+    }
+
+    @Test
+    void replyInExistingConversationWithoutFollowingShouldSucceed() {
+        when(userService.selectById(2L)).thenReturn(bob);
+        when(userService.isFollowing(2L, 1L)).thenReturn(false);
+        when(privateMessageMapper.countConversationMessages(1L, 2L)).thenReturn(1L);
+        when(userService.selectById(1L)).thenReturn(alice);
+        when(privateMessageMapper.insert(any(PrivateMessage.class))).thenAnswer(inv -> {
+            PrivateMessage msg = inv.getArgument(0);
+            msg.setId(101L);
+            return 1;
+        });
+
+        MessageDTO dto = messageService.sendMessage(1L, 2L, null, "收到，谢谢！");
+        assertEquals(101L, dto.getId());
+        assertEquals("收到，谢谢！", dto.getContent());
     }
 
     @Test

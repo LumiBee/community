@@ -32,4 +32,11 @@ public interface PrivateMessageMapper extends BaseMapper<PrivateMessage> {
     @Select("SELECT COUNT(*) FROM private_messages " +
             "WHERE deleted = 0 AND receiver_id = #{userId} AND is_read = 0")
     long countUnreadByUserId(@Param("userId") Long userId);
+
+    @Select("SELECT COUNT(*) FROM private_messages " +
+            "WHERE deleted = 0 AND (" +
+            "  (sender_id = #{userId} AND receiver_id = #{peerId}) OR " +
+            "  (sender_id = #{peerId} AND receiver_id = #{userId})" +
+            ")")
+    long countConversationMessages(@Param("userId") Long userId, @Param("peerId") Long peerId);
 }
