@@ -9,6 +9,7 @@ import com.lumibee.hive.mapper.KnowledgeDocumentMapper;
 import com.lumibee.hive.model.Article;
 import com.lumibee.hive.model.KnowledgeDocument;
 import com.lumibee.hive.rag.MarkdownSectionSplitter;
+import com.lumibee.hive.rag.VectorIndexInitializer;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.pdf.PagePdfDocumentReader;
@@ -24,6 +25,7 @@ import org.w3c.dom.NodeList;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,8 +44,10 @@ import java.util.zip.ZipInputStream;
 public class KnowledgeBaseService {
 
     private static final int VECTOR_BATCH_SIZE = 10;
+    private static final int MAX_DOCX_XML_BYTES = 10 * 1024 * 1024; // 10MB 防 Zip Bomb
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
+    private final ObjectProvider<VectorIndexInitializer> vectorIndexInitializerProvider;
     private final KnowledgeDocumentMapper knowledgeDocumentMapper;
     private final ArticleMapper articleMapper;
     private final MarkdownSectionSplitter markdownSectionSplitter;
@@ -51,11 +55,13 @@ public class KnowledgeBaseService {
 
     public KnowledgeBaseService(
             ObjectProvider<VectorStore> vectorStoreProvider,
+            ObjectProvider<VectorIndexInitializer> vectorIndexInitializerProvider,
             KnowledgeDocumentMapper knowledgeDocumentMapper,
             ArticleMapper articleMapper,
             MarkdownSectionSplitter markdownSectionSplitter,
             ObjectMapper objectMapper) {
         this.vectorStoreProvider = vectorStoreProvider;
+        this.vectorIndexInitializerProvider = vectorIndexInitializerProvider;
         this.knowledgeDocumentMapper = knowledgeDocumentMapper;
         this.articleMapper = articleMapper;
         this.markdownSectionSplitter = markdownSectionSplitter;
@@ -143,7 +149,18 @@ public class KnowledgeBaseService {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if ("word/document.xml".equals(entry.getName())) {
-                    documentXmlBytes = zis.readAllBytes();
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[8192];
+                    int totalRead = 0;
+                    int bytesRead;
+                    while ((bytesRead = zis.read(buffer)) != -1) {
+                        totalRead += bytesRead;
+                        if (totalRead > MAX_DOCX_XML_BYTES) {
+                            throw new IllegalArgumentException("DOCX 文档解压体积超出安全限制（10MB）");
+                        }
+                        baos.write(buffer, 0, bytesRead);
+                    }
+                    documentXmlBytes = baos.toByteArray();
                     break;
                 }
             }
@@ -302,6 +319,11 @@ public class KnowledgeBaseService {
         for (int start = 0; start < total; start += VECTOR_BATCH_SIZE) {
             int end = Math.min(total, start + VECTOR_BATCH_SIZE);
             vectorStore.accept(chunkedDocuments.subList(start, end));
+        }
+
+        VectorIndexInitializer initializer = vectorIndexInitializerProvider.getIfAvailable();
+        if (initializer != null) {
+            initializer.ensureIkSubfieldIfNeeded();
         }
 
         return upsertDocumentRecord(

@@ -240,13 +240,13 @@ public class RagController {
         List<RagEvaluationService.EvalCase> customCases = null;
         if (body != null) {
             if (body.get("topK") instanceof Number n) {
-                topK = n.intValue();
+                topK = Math.max(1, Math.min(20, n.intValue()));
             }
             if (body.get("includeGenerationEval") instanceof Boolean b) {
                 includeGenerationEval = b;
             }
             if (body.get("generationSampleLimit") instanceof Number n) {
-                generationSampleLimit = n.intValue();
+                generationSampleLimit = Math.max(1, Math.min(10, n.intValue()));
             }
             if (body.get("modes") instanceof List<?> rawModes) {
                 modes = rawModes.stream().map(String::valueOf).toList();

@@ -10,10 +10,12 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
 
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 为知识库向量索引补充 IK 中文分词子字段（content.ik），
  * 在不影响现有 HNSW 向量字段的前提下提升 Elasticsearch BM25 中文词法召回精度。
+ * 同时支持启动时检查与首次冷启动建索引后的按需补调。
  */
 @Component
 @Log4j2
@@ -21,10 +23,11 @@ public class VectorIndexInitializer implements ApplicationRunner {
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final String vectorIndexName;
+    private final AtomicBoolean ikConfigured = new AtomicBoolean(false);
 
     public VectorIndexInitializer(
             ObjectProvider<VectorStore> vectorStoreProvider,
-            @Value("${spring.ai.vectorstore.elasticsearch.index-name:knowledge_base_vector_idx}")
+            @Value("${spring.ai.vectorstore.elasticsearch.index-name:hivelumi_knowledge}")
             String vectorIndexName) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.vectorIndexName = vectorIndexName;
@@ -35,8 +38,21 @@ public class VectorIndexInitializer implements ApplicationRunner {
         ensureIkSubfieldAsync();
     }
 
+    /**
+     * 供首次向量写入后触发：若启动时索引尚未创建，在首次建索引后补齐 content.ik 子字段。
+     */
+    public void ensureIkSubfieldIfNeeded() {
+        if (ikConfigured.get()) {
+            return;
+        }
+        ensureIkSubfieldAsync();
+    }
+
     private void ensureIkSubfieldAsync() {
         Thread.ofVirtual().name("es-ik-mapping-init").start(() -> {
+            if (ikConfigured.get()) {
+                return;
+            }
             try {
                 VectorStore vectorStore = vectorStoreProvider.getIfAvailable();
                 if (vectorStore == null) {
@@ -59,6 +75,7 @@ public class VectorIndexInitializer implements ApplicationRunner {
                 if (props != null && props.containsKey("content")) {
                     var contentProp = props.get("content");
                     if (contentProp.isText() && contentProp.text().fields().containsKey("ik")) {
+                        ikConfigured.set(true);
                         return;
                     }
                 }
@@ -70,6 +87,7 @@ public class VectorIndexInitializer implements ApplicationRunner {
                                 .fields("ik", f -> f.text(ik -> ik
                                         .analyzer("ik_max_word")
                                         .searchAnalyzer("ik_smart"))))));
+                ikConfigured.set(true);
                 log.info("已为向量索引 {} 注册 content.ik 中文分词子字段", vectorIndexName);
             } catch (Exception e) {
                 log.debug("跳过向量索引 IK 子字段检查: {}", e.getMessage());
