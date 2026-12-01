@@ -56,6 +56,29 @@ class HybridRagRetrieverTest {
     }
 
     @Test
+    void rrfFusionPromotesEsBm25ExclusiveHitIntoTopResults() {
+        HybridRagRetriever retriever = new HybridRagRetriever(providerOf(null));
+
+        Document vectorOnly = new Document("v1", "系统日志监控平台搭建经验分享。", Map.of("source_filename", "ops.md"));
+        Document bm25Exact = new Document("b1", "排查 ERR_OOM_DIRECT_BUF_4096 内存溢出需要调整 MaxDirectMemorySize。", Map.of("source_filename", "jvm.md", "section_title", "JVM > 堆外内存"));
+
+        Map<String, Document> candidates = new LinkedHashMap<>();
+        candidates.put("v1", vectorOnly);
+        candidates.put("b1", bm25Exact);
+
+        List<Document> fused = retriever.fuseWithRrf(
+                candidates,
+                Map.of("v1", 1),
+                Map.of(),
+                Map.of("b1", 1),
+                "ERR_OOM_DIRECT_BUF_4096 MaxDirectMemorySize",
+                2);
+
+        assertEquals(2, fused.size());
+        assertEquals("b1", fused.get(0).getId());
+    }
+
+    @Test
     void advancedRetrieveDeduplicatesAndBuildsCitationsWithFallbackWhenRewriterFails() {
         QueryRewriter failingRewriter = mock(QueryRewriter.class);
         when(failingRewriter.rewriteQuery(any())).thenThrow(new RuntimeException("LLM timeout"));
@@ -108,5 +131,35 @@ class HybridRagRetrieverTest {
         assertTrue(terms.contains("缓存"));
         assertTrue(terms.contains("击穿"));
         assertFalse(terms.isEmpty());
+    }
+
+    @Test
+    void hybridModeSkipsQueryRewriterEvenWhenAvailable() {
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        when(rewriter.rewriteQuery(any())).thenThrow(new AssertionError("hybrid mode should not invoke rewriter"));
+
+        HybridRagRetriever retriever = new HybridRagRetriever(providerOf(rewriter));
+        VectorStore vectorStore = mock(VectorStore.class);
+        Document d1 = new Document("h1", "Elasticsearch BM25 倒排索引与 HNSW 向量融合。", Map.of("source_filename", "es.md", "section_title", "ES > 混合检索"));
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(d1));
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "BM25 HNSW", 1L, null, "hybrid", 5);
+
+        assertEquals("hybrid", result.getMode());
+        assertEquals("BM25 HNSW", result.getRewrittenQuery());
+        assertEquals(1, result.getCitations().size());
+        assertEquals("ES > 混合检索", result.getCitations().get(0).getSectionTitle());
+    }
+
+    @Test
+    void bm25RelevanceGateRejectsOutOfDomainHanziCharNoise() {
+        HybridRagRetriever retriever = new HybridRagRetriever(providerOf(null));
+        String dockerText = "[文档: Docker 入门指南.md]\n容器技术解决了如何自动化部署与环境隔离的问题。";
+        String oodQuery = "Kubernetes HPA 如何依据 GPU 利用率自定义指标进行 Pod 自动扩缩容？";
+        String inDomainQuery = "Docker 容器技术如何解决环境依赖隔离问题？";
+
+        assertFalse(retriever.passesBm25RelevanceGate(dockerText, oodQuery));
+        assertTrue(retriever.passesBm25RelevanceGate(dockerText, inDomainQuery));
     }
 }

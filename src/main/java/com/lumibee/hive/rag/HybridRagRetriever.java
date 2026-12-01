@@ -1,5 +1,9 @@
 package com.lumibee.hive.rag;
 
+import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.query_dsl.Query;
+import co.elastic.clients.elasticsearch.core.SearchResponse;
+import co.elastic.clients.elasticsearch.core.search.Hit;
 import com.lumibee.hive.dto.RagCitationDTO;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -11,6 +15,8 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.ai.vectorstore.filter.Filter;
 import org.springframework.ai.vectorstore.filter.FilterExpressionBuilder;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -21,16 +27,17 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Advanced RAG 混合检索引擎：
- * 1. Query Rewriting（查询重写，支持开关用于 Naive vs. Advanced 消融对比）
- * 2. 双路召回（原查询 + 重写查询向量召回，带相似度阈值与用户隔离过滤）
- * 3. 词法关键词匹配打分（支持中英文分词/二元组）+ 倒数排名融合（RRF, k=60）
- * 4. 输出带出处元数据的引用列表（Citations）
+ * 1. 支持 4 种检索模式用于消融实验与生产问答：bm25 | naive | hybrid | advanced
+ * 2. 真·全库双路召回：Elasticsearch 倒排索引 BM25 全文召回 + Dense Vector 语义向量召回
+ * 3. Query Rewriting（查询重写）与 RRF（Reciprocal Rank Fusion, k=60）多路排名融合
+ * 4. 轻量中英文词法覆盖打分作为精细排序补充与离线降级路径
  */
 @Component
 @Log4j2
@@ -39,12 +46,25 @@ public class HybridRagRetriever {
     private static final int RRF_K = 60;
     private static final double DEFAULT_SIMILARITY_THRESHOLD = 0.42;
     private static final int DEFAULT_TOP_K = 5;
+    private static final String DEFAULT_VECTOR_INDEX = "knowledge_base_vector_idx";
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[a-zA-Z0-9_+#.-]+|[\\u4e00-\\u9fa5]+");
 
     private final ObjectProvider<QueryRewriter> queryRewriterProvider;
+    private final String vectorIndexName;
 
     public HybridRagRetriever(ObjectProvider<QueryRewriter> queryRewriterProvider) {
+        this(queryRewriterProvider, DEFAULT_VECTOR_INDEX);
+    }
+
+    @Autowired
+    public HybridRagRetriever(
+            ObjectProvider<QueryRewriter> queryRewriterProvider,
+            @Value("${spring.ai.vectorstore.elasticsearch.index-name:" + DEFAULT_VECTOR_INDEX + "}")
+            String vectorIndexName) {
         this.queryRewriterProvider = queryRewriterProvider;
+        this.vectorIndexName = (vectorIndexName == null || vectorIndexName.isBlank())
+                ? DEFAULT_VECTOR_INDEX
+                : vectorIndexName;
     }
 
     @Data
@@ -54,6 +74,9 @@ public class HybridRagRetriever {
         private String originalQuery;
         private String rewrittenQuery;
         private String mode;
+        private int vectorCandidateCount;
+        private int bm25CandidateCount;
+        private long latencyMs;
         private List<Document> documents;
         private List<RagCitationDTO> citations;
     }
@@ -65,12 +88,23 @@ public class HybridRagRetriever {
             String fileName,
             boolean advancedMode,
             int topK) {
+        return retrieve(vectorStore, question, userId, fileName, advancedMode ? "advanced" : "naive", topK);
+    }
 
+    public RetrievalResult retrieve(
+            VectorStore vectorStore,
+            String question,
+            Long userId,
+            String fileName,
+            String requestedMode,
+            int topK) {
+
+        long startNanos = System.nanoTime();
         int finalTopK = topK > 0 ? topK : DEFAULT_TOP_K;
-        String mode = advancedMode ? "advanced" : "naive";
+        String mode = normalizeMode(requestedMode);
         Filter.Expression filterExpression = buildFilterExpression(userId, fileName);
 
-        if (!advancedMode) {
+        if ("naive".equals(mode)) {
             SearchRequest.Builder builder = SearchRequest.builder()
                     .query(question)
                     .topK(finalTopK);
@@ -82,81 +116,102 @@ public class HybridRagRetriever {
                     .originalQuery(question)
                     .rewrittenQuery(question)
                     .mode(mode)
+                    .vectorCandidateCount(naiveDocs.size())
+                    .bm25CandidateCount(0)
+                    .latencyMs(elapsedMs(startNanos))
                     .documents(naiveDocs)
                     .citations(buildCitations(naiveDocs, null))
                     .build();
         }
 
-        // 1. 查询重写（失败时自动降级回原始问题）
-        String rewrittenQuery = rewriteSafely(question);
+        if ("bm25".equals(mode)) {
+            List<Document> bm25Docs = searchEsBm25(vectorStore, question, finalTopK, userId, fileName);
+            return RetrievalResult.builder()
+                    .originalQuery(question)
+                    .rewrittenQuery(question)
+                    .mode(mode)
+                    .vectorCandidateCount(0)
+                    .bm25CandidateCount(bm25Docs.size())
+                    .latencyMs(elapsedMs(startNanos))
+                    .documents(bm25Docs)
+                    .citations(buildCitations(bm25Docs, null))
+                    .build();
+        }
 
-        // 2. 扩大候选池双路向量召回（带相似度阈值过滤）
-        int candidateK = Math.max(finalTopK * 2, 10);
+        boolean useRewrite = "advanced".equals(mode);
+        String rewrittenQuery = useRewrite ? rewriteSafely(question) : question;
+
+        int candidateK = Math.max(finalTopK * 4, 20);
+        String primaryVectorQuery = useRewrite ? rewrittenQuery : question;
         List<Document> primaryCandidates = safeSearch(
                 vectorStore,
-                buildSearchRequest(rewrittenQuery, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression));
+                buildSearchRequest(primaryVectorQuery, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression));
 
         List<Document> secondaryCandidates = List.of();
-        if (!rewrittenQuery.equalsIgnoreCase(question.trim())) {
+        if (useRewrite && !rewrittenQuery.equalsIgnoreCase(question.trim())) {
             secondaryCandidates = safeSearch(
                     vectorStore,
                     buildSearchRequest(question, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression));
         }
 
-        // 若高阈值未命中（如"总结核心内容/提炼结论"等泛化总结类问题），自动放宽阈值回退召回
-        if (primaryCandidates.isEmpty() && secondaryCandidates.isEmpty()) {
+        String bm25Query = (useRewrite && !rewrittenQuery.equalsIgnoreCase(question.trim()))
+                ? question + " " + rewrittenQuery
+                : question;
+        List<Document> bm25Candidates = searchEsBm25(vectorStore, bm25Query, candidateK, userId, fileName);
+
+        // 若单文档总结类问题高阈值未命中，仅在限定单文档时放宽阈值做兜底召回（避免全库检索召回无关噪声）
+        if (fileName != null && !fileName.isBlank()
+                && primaryCandidates.isEmpty() && secondaryCandidates.isEmpty() && bm25Candidates.isEmpty()) {
             primaryCandidates = safeSearch(
                     vectorStore,
                     buildSearchRequest(question, candidateK, 0.0, filterExpression));
         }
 
-        // 3. 去重合并候选文档，同时保留各路向量排名
         Map<String, Document> docByKey = new LinkedHashMap<>();
         Map<String, Integer> primaryRank = new HashMap<>();
         Map<String, Integer> secondaryRank = new HashMap<>();
+        Map<String, Integer> bm25Rank = new HashMap<>();
 
-        int rank = 1;
-        for (Document doc : primaryCandidates) {
-            String key = documentKey(doc);
-            docByKey.putIfAbsent(key, doc);
-            primaryRank.putIfAbsent(key, rank++);
-        }
-
-        rank = 1;
-        for (Document doc : secondaryCandidates) {
-            String key = documentKey(doc);
-            docByKey.putIfAbsent(key, doc);
-            secondaryRank.putIfAbsent(key, rank++);
-        }
+        registerRankedCandidates(docByKey, primaryRank, primaryCandidates);
+        registerRankedCandidates(docByKey, secondaryRank, secondaryCandidates);
+        registerRankedCandidates(docByKey, bm25Rank, bm25Candidates);
 
         if (docByKey.isEmpty()) {
             return RetrievalResult.builder()
                     .originalQuery(question)
                     .rewrittenQuery(rewrittenQuery)
                     .mode(mode)
+                    .vectorCandidateCount(0)
+                    .bm25CandidateCount(0)
+                    .latencyMs(elapsedMs(startNanos))
                     .documents(List.of())
                     .citations(List.of())
                     .build();
         }
 
-        // 4. 词法/BM25 风格相关性排名 + RRF 倒数排名融合
-        List<Document> fusedDocs = fuseWithRrf(
-                docByKey,
-                primaryRank,
-                secondaryRank,
-                question + " " + rewrittenQuery,
-                finalTopK);
-
         Map<String, Double> rrfScoreMap = computeRrfScores(
                 docByKey,
                 primaryRank,
                 secondaryRank,
-                question + " " + rewrittenQuery);
+                bm25Rank,
+                bm25Query);
 
+        List<Document> fusedDocs = docByKey.entrySet().stream()
+                .sorted((a, b) -> Double.compare(
+                        rrfScoreMap.getOrDefault(b.getKey(), 0.0),
+                        rrfScoreMap.getOrDefault(a.getKey(), 0.0)))
+                .limit(finalTopK)
+                .map(Map.Entry::getValue)
+                .toList();
+
+        int vectorCount = new HashSet<>(primaryRank.keySet()).size() + secondaryRank.size();
         return RetrievalResult.builder()
                 .originalQuery(question)
                 .rewrittenQuery(rewrittenQuery)
                 .mode(mode)
+                .vectorCandidateCount(vectorCount)
+                .bm25CandidateCount(bm25Candidates.size())
+                .latencyMs(elapsedMs(startNanos))
                 .documents(fusedDocs)
                 .citations(buildCitations(fusedDocs, rrfScoreMap))
                 .build();
@@ -164,7 +219,6 @@ public class HybridRagRetriever {
 
     /**
      * 对候选文档集合执行 RRF（Reciprocal Rank Fusion）融合排序。
-     * 公开为包级/公有方法以便单元测试直接验证融合排序正确性。
      */
     public List<Document> fuseWithRrf(
             Map<String, Document> docByKey,
@@ -172,8 +226,19 @@ public class HybridRagRetriever {
             Map<String, Integer> secondaryVectorRank,
             String queryText,
             int topK) {
+        return fuseWithRrf(docByKey, primaryVectorRank, secondaryVectorRank, Map.of(), queryText, topK);
+    }
 
-        Map<String, Double> rrfScores = computeRrfScores(docByKey, primaryVectorRank, secondaryVectorRank, queryText);
+    public List<Document> fuseWithRrf(
+            Map<String, Document> docByKey,
+            Map<String, Integer> primaryVectorRank,
+            Map<String, Integer> secondaryVectorRank,
+            Map<String, Integer> bm25Rank,
+            String queryText,
+            int topK) {
+
+        Map<String, Double> rrfScores = computeRrfScores(
+                docByKey, primaryVectorRank, secondaryVectorRank, bm25Rank, queryText);
 
         return docByKey.entrySet().stream()
                 .sorted((a, b) -> Double.compare(
@@ -188,6 +253,7 @@ public class HybridRagRetriever {
             Map<String, Document> docByKey,
             Map<String, Integer> primaryVectorRank,
             Map<String, Integer> secondaryVectorRank,
+            Map<String, Integer> bm25Rank,
             String queryText) {
 
         Set<String> queryTerms = extractTerms(queryText);
@@ -208,20 +274,27 @@ public class HybridRagRetriever {
             }
         }
 
+        boolean hasEsBm25 = bm25Rank != null && !bm25Rank.isEmpty();
+        double lexicalWeight = hasEsBm25 ? 0.35 : 0.90;
+
         Map<String, Double> rrfScores = new HashMap<>();
         for (String key : docByKey.keySet()) {
             double score = 0.0;
-            Integer pRank = primaryVectorRank.get(key);
+            Integer pRank = primaryVectorRank != null ? primaryVectorRank.get(key) : null;
             if (pRank != null) {
                 score += 1.0 / (RRF_K + pRank);
             }
-            Integer sRank = secondaryVectorRank.get(key);
+            Integer sRank = secondaryVectorRank != null ? secondaryVectorRank.get(key) : null;
             if (sRank != null) {
                 score += 0.85 / (RRF_K + sRank);
             }
+            Integer bRank = bm25Rank != null ? bm25Rank.get(key) : null;
+            if (bRank != null) {
+                score += 0.95 / (RRF_K + bRank);
+            }
             Integer lRank = lexicalRank.get(key);
             if (lRank != null) {
-                score += 0.9 / (RRF_K + lRank);
+                score += lexicalWeight / (RRF_K + lRank);
             }
             rrfScores.put(key, score);
         }
@@ -229,7 +302,161 @@ public class HybridRagRetriever {
     }
 
     /**
-     * 轻量词法相关性打分（支持英文词元 + 中文单字/双字 bigram 覆盖率与词频饱和度）
+     * 通过 VectorStore 持有的原生 ElasticsearchClient 对知识库全索引执行 BM25 全文检索。
+     */
+    @SuppressWarnings("rawtypes")
+    private List<Document> searchEsBm25(
+            VectorStore vectorStore,
+            String queryText,
+            int limit,
+            Long userId,
+            String fileName) {
+        if (vectorStore == null || queryText == null || queryText.isBlank()) {
+            return List.of();
+        }
+        Optional<ElasticsearchClient> clientOpt;
+        try {
+            clientOpt = vectorStore.getNativeClient();
+        } catch (Exception e) {
+            return List.of();
+        }
+        if (clientOpt.isEmpty()) {
+            return List.of();
+        }
+
+        ElasticsearchClient esClient = clientOpt.get();
+        List<Query> filters = new ArrayList<>();
+        if (userId != null) {
+            filters.add(Query.of(q -> q.term(t -> t
+                    .field("metadata.user_id.keyword")
+                    .value(String.valueOf(userId)))));
+        }
+        if (fileName != null && !fileName.isBlank()) {
+            filters.add(Query.of(q -> q.term(t -> t
+                    .field("metadata.source_filename.keyword")
+                    .value(fileName))));
+        }
+
+        try {
+            SearchResponse<Map> response = esClient.search(s -> s
+                    .index(vectorIndexName)
+                    .size(limit)
+                    .source(src -> src.filter(f -> f.excludes("embedding")))
+                    .query(q -> q.bool(b -> {
+                        b.must(m -> m.multiMatch(mm -> mm
+                                .query(queryText)
+                                .fields("content^2.0", "metadata.source_filename^1.2", "metadata.section_title^1.1")));
+                        if (!filters.isEmpty()) {
+                            b.filter(filters);
+                        }
+                        return b;
+                    })),
+                    Map.class);
+
+            List<Document> docs = new ArrayList<>();
+            for (Hit<Map> hit : response.hits().hits()) {
+                Map source = hit.source();
+                if (source == null) {
+                    continue;
+                }
+                Object contentObj = source.get("content");
+                String text = contentObj != null ? String.valueOf(contentObj) : "";
+                if (text.isBlank()) {
+                    continue;
+                }
+                if (!passesBm25RelevanceGate(text, queryText)) {
+                    continue;
+                }
+                String docId = source.get("id") != null ? String.valueOf(source.get("id")) : hit.id();
+                Map<String, Object> metadata = new HashMap<>();
+                Object rawMeta = source.get("metadata");
+                if (rawMeta instanceof Map<?, ?> rawMap) {
+                    for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
+                        if (entry.getKey() != null && entry.getValue() != null) {
+                            metadata.put(String.valueOf(entry.getKey()), entry.getValue());
+                        }
+                    }
+                }
+                docs.add(Document.builder()
+                        .id(docId)
+                        .text(text)
+                        .metadata(metadata)
+                        .score(hit.score())
+                        .build());
+            }
+            return docs;
+        } catch (Exception e) {
+            log.warn("Elasticsearch BM25 全文检索失败，将仅使用向量/词法召回: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 过滤掉 Elasticsearch standard 分词器按单个汉字误召回的无关文档：
+     * 要求命中至少一个查询中的英文技术标识（若存在），或达到最低双字 bigram 覆盖率。
+     */
+    public boolean passesBm25RelevanceGate(String text, String queryText) {
+        if (text == null || text.isBlank() || queryText == null || queryText.isBlank()) {
+            return false;
+        }
+        Set<String> terms = extractTerms(queryText);
+        if (terms.isEmpty()) {
+            return true;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        int engCount = 0;
+        int engMatched = 0;
+        int totalMatched = 0;
+
+        for (String term : terms) {
+            boolean isEng = Character.isLetterOrDigit(term.charAt(0)) && term.charAt(0) < 128;
+            if (isEng) {
+                engCount++;
+            }
+            if (lower.contains(term)) {
+                totalMatched++;
+                if (isEng) {
+                    engMatched++;
+                }
+            }
+        }
+
+        double coverage = (double) totalMatched / terms.size();
+        if (engCount > 0) {
+            return engMatched >= 1 || coverage >= 0.25;
+        }
+        return totalMatched >= Math.min(2, terms.size()) && coverage >= 0.18;
+    }
+
+    private void registerRankedCandidates(
+            Map<String, Document> docByKey,
+            Map<String, Integer> rankMap,
+            List<Document> candidates) {
+        int rank = 1;
+        for (Document doc : candidates) {
+            String key = documentKey(doc);
+            docByKey.putIfAbsent(key, doc);
+            rankMap.putIfAbsent(key, rank++);
+        }
+    }
+
+    private String normalizeMode(String requestedMode) {
+        if (requestedMode == null || requestedMode.isBlank()) {
+            return "advanced";
+        }
+        String normalized = requestedMode.trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "naive", "bm25", "hybrid", "advanced" -> normalized;
+            default -> "advanced";
+        };
+    }
+
+    private long elapsedMs(long startNanos) {
+        return Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
+    }
+
+    /**
+     * 轻量词法相关性打分（支持英文词元 + 中文双字 bigram 覆盖率与词频饱和度）
      */
     public double computeLexicalScore(String text, Set<String> queryTerms) {
         if (text == null || text.isBlank() || queryTerms == null || queryTerms.isEmpty()) {
@@ -246,7 +473,6 @@ public class HybridRagRetriever {
             int tf = countOccurrences(lower, term);
             if (tf > 0) {
                 matchedTerms++;
-                // BM25 风格词频饱和项 tf / (tf + 1.2)
                 double termWeight = term.length() >= 2 ? 1.5 : 0.6;
                 score += termWeight * ((double) tf / (tf + 1.2));
             }
@@ -360,16 +586,19 @@ public class HybridRagRetriever {
 
             String sourceName = String.valueOf(meta.getOrDefault("source_filename", "未命名文档"));
             String docType = String.valueOf(meta.getOrDefault("doc_type", "pdf"));
+            String sectionTitle = meta.get("section_title") != null ? String.valueOf(meta.get("section_title")) : null;
             Integer pageNumber = parseNullableInt(meta.get("page_number"));
             Integer articleId = parseNullableInt(meta.get("article_id"));
 
-            Double score = doc.getScore();
-            if (score == null && rrfScoreMap != null) {
+            Double score = null;
+            if (rrfScoreMap != null) {
                 Double rrf = rrfScoreMap.get(documentKey(doc));
                 if (rrf != null) {
-                    // 归一化到便于阅读的 0~1 相关度分值展示
-                    score = Math.min(0.99, Math.round(rrf * 2200.0) / 100.0);
+                    score = Math.min(0.99, Math.round(rrf * 2000.0) / 100.0);
                 }
+            }
+            if (score == null) {
+                score = doc.getScore();
             }
 
             String rawText = doc.getText() != null ? doc.getText().replaceAll("\\s+", " ").trim() : "";
@@ -379,6 +608,7 @@ public class HybridRagRetriever {
                     .index(i + 1)
                     .sourceName(sourceName)
                     .docType(docType)
+                    .sectionTitle(sectionTitle)
                     .pageNumber(pageNumber)
                     .articleId(articleId)
                     .score(score != null ? Math.round(score * 1000.0) / 1000.0 : null)

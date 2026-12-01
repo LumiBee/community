@@ -13,6 +13,7 @@ public class RagCitationDTO {
     private int index;
     private String sourceName;
     private String docType;
+    private String sectionTitle;
     private Integer pageNumber;
     private Integer articleId;
     private Double score;

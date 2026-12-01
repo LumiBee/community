@@ -56,6 +56,9 @@ public class RagChatService {
         private String originalQuery;
         private String rewrittenQuery;
         private String mode;
+        private int vectorCandidateCount;
+        private int bm25CandidateCount;
+        private long retrievalLatencyMs;
         private List<RagCitationDTO> citations;
         private Flux<String> answerStream;
     }
@@ -64,16 +67,21 @@ public class RagChatService {
      * 兼容旧调用签名的流式接口（默认使用 Advanced RAG 模式）。
      */
     public Flux<String> streamAskWithKnowledgeBase(String question, String fileName) {
-        return createRagStreamSession(question, null, fileName, true).getAnswerStream();
+        return createRagStreamSession(question, null, fileName, "advanced").getAnswerStream();
+    }
+
+    public RagStreamSession createRagStreamSession(
+            String question, Long userId, String fileName, boolean advancedMode) {
+        return createRagStreamSession(question, userId, fileName, advancedMode ? "advanced" : "naive");
     }
 
     /**
-     * 执行 Advanced / Naive RAG 检索并构建带引用溯源的流式会话。
+     * 执行指定模式的 RAG 检索（bm25 / naive / hybrid / advanced）并构建带引用溯源的流式会话。
      */
     public RagStreamSession createRagStreamSession(
-            String question, Long userId, String fileName, boolean advancedMode) {
+            String question, Long userId, String fileName, String requestedMode) {
 
-        String mode = advancedMode ? "advanced" : "naive";
+        String mode = (requestedMode == null || requestedMode.isBlank()) ? "advanced" : requestedMode.trim().toLowerCase();
         VectorStore vectorStore;
         try {
             vectorStore = vectorStoreProvider.getIfAvailable();
@@ -89,7 +97,7 @@ public class RagChatService {
 
         HybridRagRetriever.RetrievalResult retrieval;
         try {
-            retrieval = hybridRagRetriever.retrieve(vectorStore, question, userId, fileName, advancedMode, 5);
+            retrieval = hybridRagRetriever.retrieve(vectorStore, question, userId, fileName, mode, 5);
         } catch (Exception e) {
             log.warn("Elasticsearch 检索失败: {}", e.getMessage());
             return degradedSession(question, mode,
@@ -102,20 +110,29 @@ public class RagChatService {
                     .originalQuery(question)
                     .rewrittenQuery(retrieval.getRewrittenQuery())
                     .mode(retrieval.getMode())
+                    .vectorCandidateCount(retrieval.getVectorCandidateCount())
+                    .bm25CandidateCount(retrieval.getBm25CandidateCount())
+                    .retrievalLatencyMs(retrieval.getLatencyMs())
                     .citations(List.of())
                     .answerStream(Flux.just("知识库中未找到与您问题高度相关的内容。您可以尝试切换为「全库检索」，或上传/同步更多相关文档后再提问。"))
                     .build();
         }
 
-        // 组装带引用编号的上下文
+        // 组装带引用编号与章节信息的上下文
         List<String> formattedBlocks = new ArrayList<>();
         List<RagCitationDTO> citations = retrieval.getCitations();
         for (int i = 0; i < docs.size(); i++) {
             String sourceLabel = (i < citations.size()) ? citations.get(i).getSourceName() : "文档";
+            String sectionTitle = (i < citations.size()) ? citations.get(i).getSectionTitle() : null;
             Integer page = (i < citations.size()) ? citations.get(i).getPageNumber() : null;
-            String header = page != null
-                    ? String.format("[%d] 来源：《%s》（第 %d 页）", i + 1, sourceLabel, page)
-                    : String.format("[%d] 来源：《%s》", i + 1, sourceLabel);
+            String header;
+            if (page != null) {
+                header = String.format("[%d] 来源：《%s》（第 %d 页）", i + 1, sourceLabel, page);
+            } else if (sectionTitle != null && !sectionTitle.isBlank()) {
+                header = String.format("[%d] 来源：《%s》（章节：%s）", i + 1, sourceLabel, sectionTitle);
+            } else {
+                header = String.format("[%d] 来源：《%s》", i + 1, sourceLabel);
+            }
             formattedBlocks.add(header + "\n" + docs.get(i).getText());
         }
         String contextStr = String.join("\n\n---\n\n", formattedBlocks);
@@ -130,6 +147,9 @@ public class RagChatService {
                 .originalQuery(question)
                 .rewrittenQuery(retrieval.getRewrittenQuery())
                 .mode(retrieval.getMode())
+                .vectorCandidateCount(retrieval.getVectorCandidateCount())
+                .bm25CandidateCount(retrieval.getBm25CandidateCount())
+                .retrievalLatencyMs(retrieval.getLatencyMs())
                 .citations(citations)
                 .answerStream(answerStream)
                 .build();

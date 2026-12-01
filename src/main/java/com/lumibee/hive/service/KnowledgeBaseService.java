@@ -8,6 +8,7 @@ import com.lumibee.hive.mapper.ArticleMapper;
 import com.lumibee.hive.mapper.KnowledgeDocumentMapper;
 import com.lumibee.hive.model.Article;
 import com.lumibee.hive.model.KnowledgeDocument;
+import com.lumibee.hive.rag.MarkdownSectionSplitter;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.pdf.PagePdfDocumentReader;
@@ -33,19 +34,24 @@ import java.util.Map;
 @Log4j2
 public class KnowledgeBaseService {
 
+    private static final int VECTOR_BATCH_SIZE = 10;
+
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final KnowledgeDocumentMapper knowledgeDocumentMapper;
     private final ArticleMapper articleMapper;
+    private final MarkdownSectionSplitter markdownSectionSplitter;
     private final ObjectMapper objectMapper;
 
     public KnowledgeBaseService(
             ObjectProvider<VectorStore> vectorStoreProvider,
             KnowledgeDocumentMapper knowledgeDocumentMapper,
             ArticleMapper articleMapper,
+            MarkdownSectionSplitter markdownSectionSplitter,
             ObjectMapper objectMapper) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.knowledgeDocumentMapper = knowledgeDocumentMapper;
         this.articleMapper = articleMapper;
+        this.markdownSectionSplitter = markdownSectionSplitter;
         this.objectMapper = objectMapper;
     }
 
@@ -69,40 +75,65 @@ public class KnowledgeBaseService {
             TokenTextSplitter textSplitter = new TokenTextSplitter(600, 150, 5, 10000, true);
             List<Document> chunkedDocuments = textSplitter.split(rawDocuments);
 
-            // 若该用户已上传过同名 PDF，先清理旧向量切片避免重复召回
-            KnowledgeDocument existing = findExisting(userId, originalFilename, "pdf");
-            if (existing != null) {
-                deleteVectorsSafely(vectorStore, parseChunkIds(existing.getChunkIds()));
-            }
-
-            List<String> chunkIds = new ArrayList<>();
-            for (Document doc : chunkedDocuments) {
-                doc.getMetadata().put("user_id", String.valueOf(userId));
-                doc.getMetadata().put("source_filename", originalFilename);
-                doc.getMetadata().put("doc_type", "pdf");
-                if (doc.getId() != null) {
-                    chunkIds.add(doc.getId());
-                }
-            }
-
-            if (!chunkedDocuments.isEmpty()) {
-                vectorStore.accept(chunkedDocuments);
-            }
-
-            KnowledgeDocument saved = upsertDocumentRecord(
-                    existing,
+            KnowledgeDocument saved = storeChunkedDocuments(
+                    vectorStore,
                     userId,
                     originalFilename,
                     "pdf",
                     null,
-                    chunkedDocuments.size(),
-                    chunkIds,
+                    chunkedDocuments,
                     file.getSize());
 
             return toDto(saved);
         } finally {
             Files.deleteIfExists(tempFile.toPath());
         }
+    }
+
+    /**
+     * 解析并向量化上传的 Markdown / 纯文本文档，支持结构化章节切分与同名覆盖。
+     */
+    public KnowledgeDocumentDTO processAndStoreMarkdown(MultipartFile file, Long userId) throws IOException {
+        String originalFilename = StringUtils.cleanPath(
+                file.getOriginalFilename() != null ? file.getOriginalFilename() : "document.md");
+        String content = new String(file.getBytes(), StandardCharsets.UTF_8);
+        return ingestMarkdownContent(originalFilename, content, "markdown", null, userId, file.getSize());
+    }
+
+    public KnowledgeDocumentDTO ingestMarkdownContent(
+            String sourceName,
+            String content,
+            String docType,
+            Integer articleId,
+            Long userId,
+            long fileSize) {
+        VectorStore vectorStore = requireVectorStore();
+        if (content == null || content.isBlank()) {
+            throw new IllegalArgumentException("文档内容为空: " + sourceName);
+        }
+
+        Map<String, Object> baseMeta = new HashMap<>();
+        baseMeta.put("user_id", String.valueOf(userId));
+        baseMeta.put("source_filename", sourceName);
+        baseMeta.put("doc_type", docType);
+        if (articleId != null) {
+            baseMeta.put("article_id", articleId);
+        }
+
+        List<Document> chunked = markdownSectionSplitter.split(sourceName, content, baseMeta);
+        if (chunked.isEmpty()) {
+            throw new IllegalArgumentException("文档无可提取的文本内容: " + sourceName);
+        }
+
+        KnowledgeDocument saved = storeChunkedDocuments(
+                vectorStore,
+                userId,
+                sourceName,
+                docType,
+                articleId,
+                chunked,
+                fileSize);
+        return toDto(saved);
     }
 
     /**
@@ -122,7 +153,6 @@ public class KnowledgeBaseService {
             return Map.of("syncedArticles", 0, "totalChunks", 0);
         }
 
-        TokenTextSplitter textSplitter = new TokenTextSplitter(600, 150, 5, 10000, true);
         int syncedArticles = 0;
         int totalChunks = 0;
 
@@ -141,36 +171,18 @@ public class KnowledgeBaseService {
             baseMeta.put("doc_type", "article");
             baseMeta.put("article_id", article.getArticleId());
 
-            List<Document> chunked = textSplitter.split(List.of(new Document(fullText, baseMeta)));
-
-            KnowledgeDocument existing = findExisting(userId, title, "article");
-            if (existing != null) {
-                deleteVectorsSafely(vectorStore, parseChunkIds(existing.getChunkIds()));
+            List<Document> chunked = markdownSectionSplitter.split(title, fullText, baseMeta);
+            if (chunked.isEmpty()) {
+                continue;
             }
 
-            List<String> chunkIds = new ArrayList<>();
-            for (Document doc : chunked) {
-                doc.getMetadata().put("user_id", String.valueOf(userId));
-                doc.getMetadata().put("source_filename", title);
-                doc.getMetadata().put("doc_type", "article");
-                doc.getMetadata().put("article_id", article.getArticleId());
-                if (doc.getId() != null) {
-                    chunkIds.add(doc.getId());
-                }
-            }
-
-            if (!chunked.isEmpty()) {
-                vectorStore.accept(chunked);
-            }
-
-            upsertDocumentRecord(
-                    existing,
+            storeChunkedDocuments(
+                    vectorStore,
                     userId,
                     title,
                     "article",
                     article.getArticleId(),
-                    chunked.size(),
-                    chunkIds,
+                    chunked,
                     fullText.getBytes(StandardCharsets.UTF_8).length);
 
             syncedArticles++;
@@ -178,6 +190,52 @@ public class KnowledgeBaseService {
         }
 
         return Map.of("syncedArticles", syncedArticles, "totalChunks", totalChunks);
+    }
+
+    private KnowledgeDocument storeChunkedDocuments(
+            VectorStore vectorStore,
+            Long userId,
+            String sourceName,
+            String docType,
+            Integer articleId,
+            List<Document> chunkedDocuments,
+            long fileSize) {
+        KnowledgeDocument existing = findExisting(userId, sourceName, docType);
+        if (existing != null) {
+            deleteVectorsSafely(vectorStore, parseChunkIds(existing.getChunkIds()));
+        }
+
+        List<String> chunkIds = new ArrayList<>();
+        int total = chunkedDocuments.size();
+        for (int i = 0; i < total; i++) {
+            Document doc = chunkedDocuments.get(i);
+            doc.getMetadata().put("user_id", String.valueOf(userId));
+            doc.getMetadata().put("source_filename", sourceName);
+            doc.getMetadata().put("doc_type", docType);
+            doc.getMetadata().putIfAbsent("chunk_index", i);
+            doc.getMetadata().putIfAbsent("total_chunks", total);
+            if (articleId != null) {
+                doc.getMetadata().put("article_id", articleId);
+            }
+            if (doc.getId() != null) {
+                chunkIds.add(doc.getId());
+            }
+        }
+
+        for (int start = 0; start < total; start += VECTOR_BATCH_SIZE) {
+            int end = Math.min(total, start + VECTOR_BATCH_SIZE);
+            vectorStore.accept(chunkedDocuments.subList(start, end));
+        }
+
+        return upsertDocumentRecord(
+                existing,
+                userId,
+                sourceName,
+                docType,
+                articleId,
+                chunkedDocuments.size(),
+                chunkIds,
+                fileSize);
     }
 
     /**
