@@ -21,9 +21,9 @@ import static org.mockito.Mockito.when;
 class HybridRagRetrieverTest {
 
     @SuppressWarnings("unchecked")
-    private ObjectProvider<QueryRewriter> providerOf(QueryRewriter rewriter) {
-        ObjectProvider<QueryRewriter> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(rewriter);
+    private <T> ObjectProvider<T> providerOf(T bean) {
+        ObjectProvider<T> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(bean);
         return provider;
     }
 
@@ -161,5 +161,30 @@ class HybridRagRetrieverTest {
 
         assertFalse(retriever.passesBm25RelevanceGate(dockerText, oodQuery));
         assertTrue(retriever.passesBm25RelevanceGate(dockerText, inDomainQuery));
+    }
+
+    @Test
+    void rerankModeReordersAndFiltersLowConfidenceOodHits() {
+        DashScopeRerankClient reranker = mock(DashScopeRerankClient.class);
+        when(reranker.isAvailable()).thenReturn(true);
+
+        Document lowDoc = new Document("ood-1", "Kubernetes Pod 日志采集说明", Map.of("source_filename", "es.md"));
+        when(reranker.rerank(any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.eq(true)))
+                .thenReturn(new DashScopeRerankClient.RerankOutcome(true, List.of(), Map.of("ood-1", 0.09)));
+
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf((QueryRewriter) null),
+                providerOf(reranker),
+                "knowledge_base_vector_idx");
+
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(lowDoc));
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "Kubernetes HPA GPU 扩缩容", 1L, null, "rerank", List.of(), 5);
+
+        assertTrue(result.isRerankApplied());
+        assertTrue(result.getDocuments().isEmpty());
+        assertTrue(result.getCitations().isEmpty());
     }
 }

@@ -72,9 +72,10 @@ public class RagController {
                 file.getOriginalFilename() != null ? file.getOriginalFilename() : "");
         String lowerName = originalFilename.toLowerCase();
         boolean isPdf = lowerName.endsWith(".pdf");
+        boolean isDocx = lowerName.endsWith(".docx");
         boolean isMarkdown = lowerName.endsWith(".md") || lowerName.endsWith(".markdown") || lowerName.endsWith(".txt");
-        if (!isPdf && !isMarkdown) {
-            return ResponseEntity.badRequest().body(Map.of("message", "仅支持上传 PDF、Markdown (.md) 或文本 (.txt) 文档"));
+        if (!isPdf && !isDocx && !isMarkdown) {
+            return ResponseEntity.badRequest().body(Map.of("message", "仅支持上传 PDF、Word (.docx)、Markdown (.md) 或文本 (.txt) 文档"));
         }
 
         if (isPdf) {
@@ -89,9 +90,14 @@ public class RagController {
         }
 
         try {
-            KnowledgeDocumentDTO doc = isPdf
-                    ? knowledgeBaseService.processAndStorePdf(file, currentUser.getId())
-                    : knowledgeBaseService.processAndStoreMarkdown(file, currentUser.getId());
+            KnowledgeDocumentDTO doc;
+            if (isPdf) {
+                doc = knowledgeBaseService.processAndStorePdf(file, currentUser.getId());
+            } else if (isDocx) {
+                doc = knowledgeBaseService.processAndStoreDocx(file, currentUser.getId());
+            } else {
+                doc = knowledgeBaseService.processAndStoreMarkdown(file, currentUser.getId());
+            }
             return ResponseEntity.ok(Map.of(
                     "message", "文档【" + originalFilename + "】处理并向量化成功！",
                     "document", doc));
@@ -169,6 +175,7 @@ public class RagController {
             @RequestParam("question") String question,
             @RequestParam(value = "fileName", required = false) String fileName,
             @RequestParam(value = "mode", defaultValue = "advanced") String mode,
+            @RequestParam(value = "conversationId", required = false) String conversationId,
             @AuthenticationPrincipal Principal principal) {
 
         SseEmitter emitter = new SseEmitter(300000L);
@@ -176,7 +183,7 @@ public class RagController {
         Long userId = currentUser != null ? currentUser.getId() : null;
 
         RagChatService.RagStreamSession session = ragChatService.createRagStreamSession(
-                question, userId, fileName, mode);
+                question, userId, fileName, mode, conversationId);
 
         try {
             Map<String, Object> metaPayload = Map.of(
@@ -185,6 +192,7 @@ public class RagController {
                     "hitCount", session.getCitations() != null ? session.getCitations().size() : 0,
                     "vectorCandidates", session.getVectorCandidateCount(),
                     "bm25Candidates", session.getBm25CandidateCount(),
+                    "rerankApplied", session.isRerankApplied(),
                     "latencyMs", session.getRetrievalLatencyMs());
             emitter.send(SseEmitter.event()
                     .name("meta")
@@ -226,11 +234,19 @@ public class RagController {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
         }
         int topK = 5;
+        boolean includeGenerationEval = false;
+        int generationSampleLimit = 6;
         List<String> modes = null;
         List<RagEvaluationService.EvalCase> customCases = null;
         if (body != null) {
             if (body.get("topK") instanceof Number n) {
                 topK = n.intValue();
+            }
+            if (body.get("includeGenerationEval") instanceof Boolean b) {
+                includeGenerationEval = b;
+            }
+            if (body.get("generationSampleLimit") instanceof Number n) {
+                generationSampleLimit = n.intValue();
             }
             if (body.get("modes") instanceof List<?> rawModes) {
                 modes = rawModes.stream().map(String::valueOf).toList();
@@ -243,7 +259,8 @@ public class RagController {
             }
         }
         try {
-            return ResponseEntity.ok(ragEvaluationService.evaluate(currentUser.getId(), modes, customCases, topK));
+            return ResponseEntity.ok(ragEvaluationService.evaluate(
+                    currentUser.getId(), modes, customCases, topK, includeGenerationEval, generationSampleLimit));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         } catch (IllegalStateException e) {

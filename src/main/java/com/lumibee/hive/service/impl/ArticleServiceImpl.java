@@ -7,12 +7,14 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import com.lumibee.hive.dto.*;
+import com.lumibee.hive.rag.ArticleKnowledgeSyncListener;
 import org.jetbrains.annotations.NotNull;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -62,6 +64,8 @@ public class ArticleServiceImpl implements ArticleService {
     private ArticleFavoritesMapper favoriteMapper;
     @Autowired
     private CacheManager cacheManager;
+    @Autowired(required = false)
+    private ApplicationEventPublisher eventPublisher;
     @Autowired
     private RedisClearCacheService redisClearCacheService;
     @Autowired
@@ -1198,6 +1202,12 @@ public class ArticleServiceImpl implements ArticleService {
 
         // 4. 增加用户积分
         userService.changePoints(userId, 5, "用户新发布了一篇文章");
+
+        // 5. 提交后异步同步至作者个人 RAG 知识库
+        if (eventPublisher != null && article.getStatus() == Article.ArticleStatus.published) {
+            eventPublisher.publishEvent(new ArticleKnowledgeSyncListener.ArticleSyncEvent(
+                    userId, article.getArticleId(), article.getTitle(), article.getContent()));
+        }
     }
 
     /**

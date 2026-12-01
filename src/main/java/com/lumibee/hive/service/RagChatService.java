@@ -7,6 +7,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -17,7 +18,11 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -25,9 +30,20 @@ import java.util.Map;
 @Log4j2
 public class RagChatService {
 
+    private static final int MAX_SESSIONS = 400;
+    private static final int MAX_TURNS_PER_SESSION = 4;
+
     private final ChatClient chatClient;
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final HybridRagRetriever hybridRagRetriever;
+
+    private final Map<String, Deque<ChatTurn>> conversationStore = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Deque<ChatTurn>> eldest) {
+                    return size() > MAX_SESSIONS;
+                }
+            });
 
     private static final String SYSTEM_PROMPT = """
             你是一个严谨的专业知识库助手。请严格遵守以下规则：
@@ -58,28 +74,34 @@ public class RagChatService {
         private String mode;
         private int vectorCandidateCount;
         private int bm25CandidateCount;
+        private boolean rerankApplied;
         private long retrievalLatencyMs;
         private List<RagCitationDTO> citations;
         private Flux<String> answerStream;
     }
 
-    /**
-     * 兼容旧调用签名的流式接口（默认使用 Advanced RAG 模式）。
-     */
+    private record ChatTurn(String userQuestion, String assistantAnswer) {
+    }
+
     public Flux<String> streamAskWithKnowledgeBase(String question, String fileName) {
-        return createRagStreamSession(question, null, fileName, "advanced").getAnswerStream();
+        return createRagStreamSession(question, null, fileName, "advanced", null).getAnswerStream();
     }
 
     public RagStreamSession createRagStreamSession(
             String question, Long userId, String fileName, boolean advancedMode) {
-        return createRagStreamSession(question, userId, fileName, advancedMode ? "advanced" : "naive");
+        return createRagStreamSession(question, userId, fileName, advancedMode ? "advanced" : "naive", null);
+    }
+
+    public RagStreamSession createRagStreamSession(
+            String question, Long userId, String fileName, String requestedMode) {
+        return createRagStreamSession(question, userId, fileName, requestedMode, null);
     }
 
     /**
-     * 执行指定模式的 RAG 检索（bm25 / naive / hybrid / advanced）并构建带引用溯源的流式会话。
+     * 执行多轮上下文感知的 RAG 检索（bm25 / naive / hybrid / rerank / advanced）并构建流式会话。
      */
     public RagStreamSession createRagStreamSession(
-            String question, Long userId, String fileName, String requestedMode) {
+            String question, Long userId, String fileName, String requestedMode, String conversationId) {
 
         String mode = (requestedMode == null || requestedMode.isBlank()) ? "advanced" : requestedMode.trim().toLowerCase();
         VectorStore vectorStore;
@@ -95,9 +117,16 @@ public class RagChatService {
                     "知识库检索服务（Elasticsearch）当前未配置或未启动。");
         }
 
+        String sessionKey = buildSessionKey(userId, conversationId);
+        List<ChatTurn> recentTurns = snapshotTurns(sessionKey);
+        List<String> historyStrings = recentTurns.stream()
+                .map(t -> "用户: " + t.userQuestion() + "\n助手: " + summarizeTurnAnswer(t.assistantAnswer()))
+                .toList();
+
         HybridRagRetriever.RetrievalResult retrieval;
         try {
-            retrieval = hybridRagRetriever.retrieve(vectorStore, question, userId, fileName, mode, 5);
+            retrieval = hybridRagRetriever.retrieve(
+                    vectorStore, question, userId, fileName, mode, historyStrings, 5);
         } catch (Exception e) {
             log.warn("Elasticsearch 检索失败: {}", e.getMessage());
             return degradedSession(question, mode,
@@ -112,13 +141,13 @@ public class RagChatService {
                     .mode(retrieval.getMode())
                     .vectorCandidateCount(retrieval.getVectorCandidateCount())
                     .bm25CandidateCount(retrieval.getBm25CandidateCount())
+                    .rerankApplied(retrieval.isRerankApplied())
                     .retrievalLatencyMs(retrieval.getLatencyMs())
                     .citations(List.of())
                     .answerStream(Flux.just("知识库中未找到与您问题高度相关的内容。您可以尝试切换为「全库检索」，或上传/同步更多相关文档后再提问。"))
                     .build();
         }
 
-        // 组装带引用编号与章节信息的上下文
         List<String> formattedBlocks = new ArrayList<>();
         List<RagCitationDTO> citations = retrieval.getCitations();
         for (int i = 0; i < docs.size(); i++) {
@@ -137,22 +166,83 @@ public class RagChatService {
         }
         String contextStr = String.join("\n\n---\n\n", formattedBlocks);
 
-        Message systemMessage = new SystemPromptTemplate(SYSTEM_PROMPT)
-                .createMessage(Map.of("context", contextStr));
-        UserMessage userMessage = new UserMessage(question);
-        Prompt prompt = new Prompt(List.of(systemMessage, userMessage));
+        List<Message> promptMessages = new ArrayList<>();
+        promptMessages.add(new SystemPromptTemplate(SYSTEM_PROMPT).createMessage(Map.of("context", contextStr)));
+        for (ChatTurn turn : recentTurns) {
+            promptMessages.add(new UserMessage(turn.userQuestion()));
+            promptMessages.add(new AssistantMessage(summarizeTurnAnswer(turn.assistantAnswer())));
+        }
+        promptMessages.add(new UserMessage(question));
 
-        Flux<String> answerStream = chatClient.prompt(prompt).stream().content();
+        StringBuilder answerBuffer = new StringBuilder();
+        Flux<String> answerStream = chatClient.prompt(new Prompt(promptMessages)).stream().content()
+                .doOnNext(answerBuffer::append)
+                .doOnComplete(() -> {
+                    if (sessionKey != null && !answerBuffer.isEmpty()) {
+                        appendTurn(sessionKey, question, answerBuffer.toString());
+                    }
+                });
+
         return RagStreamSession.builder()
                 .originalQuery(question)
                 .rewrittenQuery(retrieval.getRewrittenQuery())
                 .mode(retrieval.getMode())
                 .vectorCandidateCount(retrieval.getVectorCandidateCount())
                 .bm25CandidateCount(retrieval.getBm25CandidateCount())
+                .rerankApplied(retrieval.isRerankApplied())
                 .retrievalLatencyMs(retrieval.getLatencyMs())
                 .citations(citations)
                 .answerStream(answerStream)
                 .build();
+    }
+
+    public String generateSingleTurnAnswer(String question, List<Document> docs, List<RagCitationDTO> citations) {
+        if (docs == null || docs.isEmpty()) {
+            return "知识库中未找到相关内容。";
+        }
+        List<String> formattedBlocks = new ArrayList<>();
+        for (int i = 0; i < docs.size(); i++) {
+            String sourceLabel = (citations != null && i < citations.size()) ? citations.get(i).getSourceName() : "文档";
+            formattedBlocks.add(String.format("[%d] 来源：《%s》\n%s", i + 1, sourceLabel, docs.get(i).getText()));
+        }
+        String contextStr = String.join("\n\n---\n\n", formattedBlocks);
+        Message systemMessage = new SystemPromptTemplate(SYSTEM_PROMPT).createMessage(Map.of("context", contextStr));
+        return chatClient.prompt(new Prompt(List.of(systemMessage, new UserMessage(question)))).call().content();
+    }
+
+    private String buildSessionKey(Long userId, String conversationId) {
+        if (conversationId == null || conversationId.isBlank()) {
+            return null;
+        }
+        return (userId != null ? userId : "anon") + ":" + conversationId.trim();
+    }
+
+    private List<ChatTurn> snapshotTurns(String sessionKey) {
+        if (sessionKey == null) {
+            return List.of();
+        }
+        synchronized (conversationStore) {
+            Deque<ChatTurn> deque = conversationStore.get(sessionKey);
+            return deque == null ? List.of() : new ArrayList<>(deque);
+        }
+    }
+
+    private void appendTurn(String sessionKey, String question, String answer) {
+        synchronized (conversationStore) {
+            Deque<ChatTurn> deque = conversationStore.computeIfAbsent(sessionKey, k -> new ArrayDeque<>());
+            deque.addLast(new ChatTurn(question, answer));
+            while (deque.size() > MAX_TURNS_PER_SESSION) {
+                deque.removeFirst();
+            }
+        }
+    }
+
+    private String summarizeTurnAnswer(String answer) {
+        if (answer == null) {
+            return "";
+        }
+        String cleaned = answer.replaceAll("\\s+", " ").trim();
+        return cleaned.length() > 360 ? cleaned.substring(0, 360) + "..." : cleaned;
     }
 
     private RagStreamSession degradedSession(String question, String mode, String message) {

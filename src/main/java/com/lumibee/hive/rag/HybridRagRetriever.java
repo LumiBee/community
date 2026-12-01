@@ -29,15 +29,18 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Advanced RAG 混合检索引擎：
- * 1. 支持 4 种检索模式用于消融实验与生产问答：bm25 | naive | hybrid | advanced
- * 2. 真·全库双路召回：Elasticsearch 倒排索引 BM25 全文召回 + Dense Vector 语义向量召回
- * 3. Query Rewriting（查询重写）与 RRF（Reciprocal Rank Fusion, k=60）多路排名融合
- * 4. 轻量中英文词法覆盖打分作为精细排序补充与离线降级路径
+ * 1. 支持 5 种检索策略：bm25 | naive | hybrid | rerank | advanced
+ * 2. 并发多路召回：ES IK 中文分词 BM25 全文召回 + Dense Vector 语义向量召回
+ * 3. 中文技术感知 Query Rewriting（支持多轮指代消解）与 RRF (k=60) 融合
+ * 4. DashScope gte-rerank-v2 语义精排与低置信度阈值截断
  */
 @Component
 @Log4j2
@@ -46,22 +49,28 @@ public class HybridRagRetriever {
     private static final int RRF_K = 60;
     private static final double DEFAULT_SIMILARITY_THRESHOLD = 0.42;
     private static final int DEFAULT_TOP_K = 5;
+    private static final int RERANK_POOL_SIZE = 18;
     private static final String DEFAULT_VECTOR_INDEX = "knowledge_base_vector_idx";
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[a-zA-Z0-9_+#.-]+|[\\u4e00-\\u9fa5]+");
 
+    private static final ExecutorService VIRTUAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+
     private final ObjectProvider<QueryRewriter> queryRewriterProvider;
+    private final ObjectProvider<DashScopeRerankClient> rerankClientProvider;
     private final String vectorIndexName;
 
     public HybridRagRetriever(ObjectProvider<QueryRewriter> queryRewriterProvider) {
-        this(queryRewriterProvider, DEFAULT_VECTOR_INDEX);
+        this(queryRewriterProvider, null, DEFAULT_VECTOR_INDEX);
     }
 
     @Autowired
     public HybridRagRetriever(
             ObjectProvider<QueryRewriter> queryRewriterProvider,
+            ObjectProvider<DashScopeRerankClient> rerankClientProvider,
             @Value("${spring.ai.vectorstore.elasticsearch.index-name:" + DEFAULT_VECTOR_INDEX + "}")
             String vectorIndexName) {
         this.queryRewriterProvider = queryRewriterProvider;
+        this.rerankClientProvider = rerankClientProvider;
         this.vectorIndexName = (vectorIndexName == null || vectorIndexName.isBlank())
                 ? DEFAULT_VECTOR_INDEX
                 : vectorIndexName;
@@ -76,6 +85,7 @@ public class HybridRagRetriever {
         private String mode;
         private int vectorCandidateCount;
         private int bm25CandidateCount;
+        private boolean rerankApplied;
         private long latencyMs;
         private List<Document> documents;
         private List<RagCitationDTO> citations;
@@ -88,7 +98,7 @@ public class HybridRagRetriever {
             String fileName,
             boolean advancedMode,
             int topK) {
-        return retrieve(vectorStore, question, userId, fileName, advancedMode ? "advanced" : "naive", topK);
+        return retrieve(vectorStore, question, userId, fileName, advancedMode ? "advanced" : "naive", List.of(), topK);
     }
 
     public RetrievalResult retrieve(
@@ -97,6 +107,17 @@ public class HybridRagRetriever {
             Long userId,
             String fileName,
             String requestedMode,
+            int topK) {
+        return retrieve(vectorStore, question, userId, fileName, requestedMode, List.of(), topK);
+    }
+
+    public RetrievalResult retrieve(
+            VectorStore vectorStore,
+            String question,
+            Long userId,
+            String fileName,
+            String requestedMode,
+            List<String> recentHistory,
             int topK) {
 
         long startNanos = System.nanoTime();
@@ -118,9 +139,10 @@ public class HybridRagRetriever {
                     .mode(mode)
                     .vectorCandidateCount(naiveDocs.size())
                     .bm25CandidateCount(0)
+                    .rerankApplied(false)
                     .latencyMs(elapsedMs(startNanos))
                     .documents(naiveDocs)
-                    .citations(buildCitations(naiveDocs, null))
+                    .citations(buildCitations(naiveDocs, null, null))
                     .build();
         }
 
@@ -132,39 +154,47 @@ public class HybridRagRetriever {
                     .mode(mode)
                     .vectorCandidateCount(0)
                     .bm25CandidateCount(bm25Docs.size())
+                    .rerankApplied(false)
                     .latencyMs(elapsedMs(startNanos))
                     .documents(bm25Docs)
-                    .citations(buildCitations(bm25Docs, null))
+                    .citations(buildCitations(bm25Docs, null, null))
                     .build();
         }
 
         boolean useRewrite = "advanced".equals(mode);
-        String rewrittenQuery = useRewrite ? rewriteSafely(question) : question;
+        boolean useRerank = "advanced".equals(mode) || "rerank".equals(mode);
+        String rewrittenQuery = useRewrite ? rewriteSafely(question, recentHistory) : question;
 
         int candidateK = Math.max(finalTopK * 4, 20);
         String primaryVectorQuery = useRewrite ? rewrittenQuery : question;
-        List<Document> primaryCandidates = safeSearch(
-                vectorStore,
-                buildSearchRequest(primaryVectorQuery, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression));
+        boolean runSecondary = useRewrite && !rewrittenQuery.equalsIgnoreCase(question.trim());
+        String bm25Query = runSecondary ? question + " " + rewrittenQuery : question;
 
-        List<Document> secondaryCandidates = List.of();
-        if (useRewrite && !rewrittenQuery.equalsIgnoreCase(question.trim())) {
-            secondaryCandidates = safeSearch(
-                    vectorStore,
-                    buildSearchRequest(question, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression));
-        }
+        CompletableFuture<List<Document>> primaryFuture = CompletableFuture.supplyAsync(
+                () -> safeSearch(vectorStore,
+                        buildSearchRequest(primaryVectorQuery, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression)),
+                VIRTUAL_EXECUTOR);
 
-        String bm25Query = (useRewrite && !rewrittenQuery.equalsIgnoreCase(question.trim()))
-                ? question + " " + rewrittenQuery
-                : question;
-        List<Document> bm25Candidates = searchEsBm25(vectorStore, bm25Query, candidateK, userId, fileName);
+        CompletableFuture<List<Document>> secondaryFuture = runSecondary
+                ? CompletableFuture.supplyAsync(
+                        () -> safeSearch(vectorStore,
+                                buildSearchRequest(question, candidateK, DEFAULT_SIMILARITY_THRESHOLD, filterExpression)),
+                        VIRTUAL_EXECUTOR)
+                : CompletableFuture.completedFuture(List.of());
 
-        // 若单文档总结类问题高阈值未命中，仅在限定单文档时放宽阈值做兜底召回（避免全库检索召回无关噪声）
-        if (fileName != null && !fileName.isBlank()
-                && primaryCandidates.isEmpty() && secondaryCandidates.isEmpty() && bm25Candidates.isEmpty()) {
+        CompletableFuture<List<Document>> bm25Future = CompletableFuture.supplyAsync(
+                () -> searchEsBm25(vectorStore, bm25Query, candidateK, userId, fileName),
+                VIRTUAL_EXECUTOR);
+
+        List<Document> primaryCandidates = primaryFuture.join();
+        List<Document> secondaryCandidates = secondaryFuture.join();
+        List<Document> bm25Candidates = bm25Future.join();
+
+        boolean singleDocScoped = fileName != null && !fileName.isBlank();
+        if (singleDocScoped && primaryCandidates.isEmpty() && secondaryCandidates.isEmpty() && bm25Candidates.isEmpty()) {
             primaryCandidates = safeSearch(
                     vectorStore,
-                    buildSearchRequest(question, candidateK, 0.0, filterExpression));
+                    buildSearchRequest(primaryVectorQuery, candidateK, 0.0, filterExpression));
         }
 
         Map<String, Document> docByKey = new LinkedHashMap<>();
@@ -183,6 +213,7 @@ public class HybridRagRetriever {
                     .mode(mode)
                     .vectorCandidateCount(0)
                     .bm25CandidateCount(0)
+                    .rerankApplied(false)
                     .latencyMs(elapsedMs(startNanos))
                     .documents(List.of())
                     .citations(List.of())
@@ -196,13 +227,33 @@ public class HybridRagRetriever {
                 bm25Rank,
                 bm25Query);
 
+        int rrfLimit = useRerank ? Math.max(finalTopK, RERANK_POOL_SIZE) : finalTopK;
         List<Document> fusedDocs = docByKey.entrySet().stream()
                 .sorted((a, b) -> Double.compare(
                         rrfScoreMap.getOrDefault(b.getKey(), 0.0),
                         rrfScoreMap.getOrDefault(a.getKey(), 0.0)))
-                .limit(finalTopK)
+                .limit(rrfLimit)
                 .map(Map.Entry::getValue)
                 .toList();
+
+        boolean rerankApplied = false;
+        Map<String, Double> rerankScoreMap = null;
+        List<Document> finalDocs = fusedDocs.stream().limit(finalTopK).toList();
+
+        if (useRerank && rerankClientProvider != null) {
+            DashScopeRerankClient reranker = rerankClientProvider.getIfAvailable();
+            if (reranker != null && reranker.isAvailable()) {
+                boolean hasHistory = recentHistory != null && !recentHistory.isEmpty();
+                String rerankQuery = (hasHistory && useRewrite && !rewrittenQuery.isBlank()) ? rewrittenQuery : question;
+                DashScopeRerankClient.RerankOutcome outcome = reranker.rerank(
+                        rerankQuery, fusedDocs, finalTopK, !singleDocScoped);
+                if (outcome.isApplied()) {
+                    rerankApplied = true;
+                    rerankScoreMap = outcome.getScoreByDocKey();
+                    finalDocs = outcome.getDocuments();
+                }
+            }
+        }
 
         int vectorCount = new HashSet<>(primaryRank.keySet()).size() + secondaryRank.size();
         return RetrievalResult.builder()
@@ -211,15 +262,13 @@ public class HybridRagRetriever {
                 .mode(mode)
                 .vectorCandidateCount(vectorCount)
                 .bm25CandidateCount(bm25Candidates.size())
+                .rerankApplied(rerankApplied)
                 .latencyMs(elapsedMs(startNanos))
-                .documents(fusedDocs)
-                .citations(buildCitations(fusedDocs, rrfScoreMap))
+                .documents(finalDocs)
+                .citations(buildCitations(finalDocs, rrfScoreMap, rerankScoreMap))
                 .build();
     }
 
-    /**
-     * 对候选文档集合执行 RRF（Reciprocal Rank Fusion）融合排序。
-     */
     public List<Document> fuseWithRrf(
             Map<String, Document> docByKey,
             Map<String, Integer> primaryVectorRank,
@@ -301,9 +350,6 @@ public class HybridRagRetriever {
         return rrfScores;
     }
 
-    /**
-     * 通过 VectorStore 持有的原生 ElasticsearchClient 对知识库全索引执行 BM25 全文检索。
-     */
     @SuppressWarnings("rawtypes")
     private List<Document> searchEsBm25(
             VectorStore vectorStore,
@@ -345,7 +391,11 @@ public class HybridRagRetriever {
                     .query(q -> q.bool(b -> {
                         b.must(m -> m.multiMatch(mm -> mm
                                 .query(queryText)
-                                .fields("content^2.0", "metadata.source_filename^1.2", "metadata.section_title^1.1")));
+                                .fields(
+                                        "content.ik^2.5",
+                                        "content^1.0",
+                                        "metadata.source_filename^1.3",
+                                        "metadata.section_title^1.2")));
                         if (!filters.isEmpty()) {
                             b.filter(filters);
                         }
@@ -361,10 +411,7 @@ public class HybridRagRetriever {
                 }
                 Object contentObj = source.get("content");
                 String text = contentObj != null ? String.valueOf(contentObj) : "";
-                if (text.isBlank()) {
-                    continue;
-                }
-                if (!passesBm25RelevanceGate(text, queryText)) {
+                if (text.isBlank() || !passesBm25RelevanceGate(text, queryText)) {
                     continue;
                 }
                 String docId = source.get("id") != null ? String.valueOf(source.get("id")) : hit.id();
@@ -391,10 +438,6 @@ public class HybridRagRetriever {
         }
     }
 
-    /**
-     * 过滤掉 Elasticsearch standard 分词器按单个汉字误召回的无关文档：
-     * 要求命中至少一个查询中的英文技术标识（若存在），或达到最低双字 bigram 覆盖率。
-     */
     public boolean passesBm25RelevanceGate(String text, String queryText) {
         if (text == null || text.isBlank() || queryText == null || queryText.isBlank()) {
             return false;
@@ -446,7 +489,7 @@ public class HybridRagRetriever {
         }
         String normalized = requestedMode.trim().toLowerCase(Locale.ROOT);
         return switch (normalized) {
-            case "naive", "bm25", "hybrid", "advanced" -> normalized;
+            case "naive", "bm25", "hybrid", "rerank", "advanced" -> normalized;
             default -> "advanced";
         };
     }
@@ -455,9 +498,6 @@ public class HybridRagRetriever {
         return Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
     }
 
-    /**
-     * 轻量词法相关性打分（支持英文词元 + 中文双字 bigram 覆盖率与词频饱和度）
-     */
     public double computeLexicalScore(String text, Set<String> queryTerms) {
         if (text == null || text.isBlank() || queryTerms == null || queryTerms.isEmpty()) {
             return 0.0;
@@ -518,13 +558,15 @@ public class HybridRagRetriever {
         return count;
     }
 
-    private String rewriteSafely(String question) {
+    private String rewriteSafely(String question, List<String> recentHistory) {
         try {
-            QueryRewriter rewriter = queryRewriterProvider.getIfAvailable();
+            QueryRewriter rewriter = queryRewriterProvider != null ? queryRewriterProvider.getIfAvailable() : null;
             if (rewriter == null) {
                 return question;
             }
-            String rewritten = rewriter.rewriteQuery(question);
+            String rewritten = (recentHistory != null && !recentHistory.isEmpty())
+                    ? rewriter.rewriteQueryWithHistory(question, recentHistory)
+                    : rewriter.rewriteQuery(question);
             if (rewritten != null && !rewritten.isBlank() && rewritten.length() <= 300) {
                 return rewritten.trim();
             }
@@ -578,7 +620,10 @@ public class HybridRagRetriever {
         return String.valueOf(text.hashCode());
     }
 
-    private List<RagCitationDTO> buildCitations(List<Document> docs, Map<String, Double> rrfScoreMap) {
+    private List<RagCitationDTO> buildCitations(
+            List<Document> docs,
+            Map<String, Double> rrfScoreMap,
+            Map<String, Double> rerankScoreMap) {
         List<RagCitationDTO> citations = new ArrayList<>();
         for (int i = 0; i < docs.size(); i++) {
             Document doc = docs.get(i);
@@ -590,9 +635,12 @@ public class HybridRagRetriever {
             Integer pageNumber = parseNullableInt(meta.get("page_number"));
             Integer articleId = parseNullableInt(meta.get("article_id"));
 
+            String key = documentKey(doc);
             Double score = null;
-            if (rrfScoreMap != null) {
-                Double rrf = rrfScoreMap.get(documentKey(doc));
+            if (rerankScoreMap != null && rerankScoreMap.containsKey(key)) {
+                score = rerankScoreMap.get(key);
+            } else if (rrfScoreMap != null) {
+                Double rrf = rrfScoreMap.get(key);
                 if (rrf != null) {
                     score = Math.min(0.99, Math.round(rrf * 2000.0) / 100.0);
                 }

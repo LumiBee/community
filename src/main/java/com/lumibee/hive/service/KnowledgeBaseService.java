@@ -19,9 +19,14 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
+import org.w3c.dom.NodeList;
 
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.LocalDateTime;
@@ -29,6 +34,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 @Service
 @Log4j2
@@ -98,6 +105,76 @@ public class KnowledgeBaseService {
                 file.getOriginalFilename() != null ? file.getOriginalFilename() : "document.md");
         String content = new String(file.getBytes(), StandardCharsets.UTF_8);
         return ingestMarkdownContent(originalFilename, content, "markdown", null, userId, file.getSize());
+    }
+
+    /**
+     * 解析并向量化上传的 Word (.docx) 文档（仅读取 word/document.xml 段落文本，禁用外部 DTD 实体）。
+     */
+    public KnowledgeDocumentDTO processAndStoreDocx(MultipartFile file, Long userId) throws IOException {
+        String originalFilename = StringUtils.cleanPath(
+                file.getOriginalFilename() != null ? file.getOriginalFilename() : "document.docx");
+        String extractedText = extractDocxText(file.getInputStream());
+        if (extractedText.isBlank()) {
+            throw new IllegalArgumentException("DOCX 文档中未提取到有效文本: " + originalFilename);
+        }
+        return ingestMarkdownContent(originalFilename, extractedText, "docx", null, userId, file.getSize());
+    }
+
+    /**
+     * 将单篇社区文章增量同步到个人 RAG 知识库（用于发布/更新后异步触发）。
+     */
+    public KnowledgeDocumentDTO syncSingleArticle(Long userId, Integer articleId, String title, String content) {
+        String safeTitle = (title != null && !title.isBlank())
+                ? title.trim()
+                : "文章 #" + articleId;
+        String fullText = "# " + safeTitle + "\n\n" + content;
+        return ingestMarkdownContent(
+                safeTitle,
+                fullText,
+                "article",
+                articleId,
+                userId,
+                fullText.getBytes(StandardCharsets.UTF_8).length);
+    }
+
+    private String extractDocxText(InputStream inputStream) throws IOException {
+        byte[] documentXmlBytes = null;
+        try (ZipInputStream zis = new ZipInputStream(inputStream)) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if ("word/document.xml".equals(entry.getName())) {
+                    documentXmlBytes = zis.readAllBytes();
+                    break;
+                }
+            }
+        }
+        if (documentXmlBytes == null || documentXmlBytes.length == 0) {
+            throw new IllegalArgumentException("无效的 DOCX 文件：缺少 word/document.xml");
+        }
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setNamespaceAware(true);
+
+            var builder = factory.newDocumentBuilder();
+            var xmlDoc = builder.parse(new ByteArrayInputStream(documentXmlBytes));
+            NodeList paragraphs = xmlDoc.getElementsByTagNameNS("*", "p");
+            StringBuilder textBuilder = new StringBuilder();
+            for (int i = 0; i < paragraphs.getLength(); i++) {
+                String line = paragraphs.item(i).getTextContent();
+                if (line != null && !line.isBlank()) {
+                    textBuilder.append(line.trim()).append("\n\n");
+                }
+            }
+            return textBuilder.toString().trim();
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("解析 DOCX XML 内容失败: " + e.getMessage(), e);
+        }
     }
 
     public KnowledgeDocumentDTO ingestMarkdownContent(
