@@ -31,7 +31,6 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
-@CrossOrigin(originPatterns = "*", allowCredentials = "true")
 @Tag(name = "个人中心管理", description = "个人中心相关的 API 接口")
 public class ProfileController {
 

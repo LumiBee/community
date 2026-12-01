@@ -11,33 +11,32 @@ import com.lumibee.hive.constant.FileConstant;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
-import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Set;
 
 public class PDFGenerationTool {
 
-    @Tool(description = "Generate a PDF file with given content", returnDirect = true)
+    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(".pdf");
+
+    @Tool(description = "Generate a PDF file with given content inside the sandbox", returnDirect = true)
     public String generatePDF(
-            @ToolParam(description = "Name of the file to save the generated PDF") String fileName,
+            @ToolParam(description = "Name of the PDF file to save (must end with .pdf)") String fileName,
             @ToolParam(description = "Content to be included in the PDF") String content) {
-        String fileDir = FileConstant.FILE_SAVE_DIR + "/pdf";
-        String filePath = fileDir + "/" + fileName;
+        Path baseDir = Paths.get(FileConstant.FILE_SAVE_DIR, "pdf");
         try {
-            // 创建目录
-            FileUtil.mkdir(fileDir);
-            // 创建 PdfWriter 和 PdfDocument 对象
-            try (PdfWriter writer = new PdfWriter(filePath);
+            Path target = ToolSecurityUtil.resolveSafeChildPath(baseDir, fileName, ALLOWED_EXTENSIONS);
+            FileUtil.mkParentDirs(target.toFile());
+            try (PdfWriter writer = new PdfWriter(target.toFile());
                  PdfDocument pdf = new PdfDocument(writer);
                  Document document = new Document(pdf)) {
-                // 使用内置中文字体
                 PdfFont font = PdfFontFactory.createFont("STSongStd-Light", "UniGB-UCS2-H");
                 document.setFont(font);
-                // 创建段落
-                Paragraph paragraph = new Paragraph(content);
-                // 添加段落并关闭文档
+                Paragraph paragraph = new Paragraph(content == null ? "" : content);
                 document.add(paragraph);
             }
-            return "PDF generated successfully to: " + filePath;
-        } catch (IOException e) {
+            return "PDF generated successfully to: " + target.getFileName();
+        } catch (Exception e) {
             return "Error generating PDF: " + e.getMessage();
         }
     }

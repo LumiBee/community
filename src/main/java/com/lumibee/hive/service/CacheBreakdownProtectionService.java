@@ -76,9 +76,9 @@ public class CacheBreakdownProtectionService {
             return cachedData;
         }
 
-        // 2. 检查是否为空结果缓存
-        if (isNullCached(key)) {
-            log.debug("检测到空结果缓存，返回null: key={}", key);
+        // 2. 检查是否为空结果缓存（按 cacheName 隔离命名空间）
+        if (isNullCached(cacheName, key)) {
+            log.debug("检测到空结果缓存，返回null: cacheName={}, key={}", cacheName, key);
             return null;
         }
 
@@ -105,7 +105,7 @@ public class CacheBreakdownProtectionService {
                     return data;
                 } else {
                     // 6. 缓存空结果，防止缓存穿透
-                    cacheNullResult(key);
+                    cacheNullResult(cacheName, key);
                     log.debug("数据为空，缓存空结果: key={}", key);
                     return null;
                 }
@@ -158,12 +158,16 @@ public class CacheBreakdownProtectionService {
     /**
      * 检查是否为空结果缓存
      */
-    private boolean isNullCached(String key) {
+    private String buildNullCacheKey(String cacheName, String key) {
+        return "null:" + cacheName + ":" + key;
+    }
+
+    private boolean isNullCached(String cacheName, String key) {
         try {
-            String nullKey = "null:" + key;
-            return redisTemplate.hasKey(nullKey);
+            String nullKey = buildNullCacheKey(cacheName, key);
+            return Boolean.TRUE.equals(redisTemplate.hasKey(nullKey));
         } catch (Exception e) {
-            log.warn("检查空结果缓存失败: key={}", key, e);
+            log.warn("检查空结果缓存失败: cacheName={}, key={}", cacheName, key, e);
             return false;
         }
     }
@@ -171,12 +175,12 @@ public class CacheBreakdownProtectionService {
     /**
      * 缓存空结果
      */
-    private void cacheNullResult(String key) {
+    private void cacheNullResult(String cacheName, String key) {
         try {
-            String nullKey = "null:" + key;
+            String nullKey = buildNullCacheKey(cacheName, key);
             redisTemplate.opsForValue().set(nullKey, "null", NULL_CACHE_TTL, TimeUnit.SECONDS);
         } catch (Exception e) {
-            log.warn("缓存空结果失败: key={}", key, e);
+            log.warn("缓存空结果失败: cacheName={}, key={}", cacheName, key, e);
         }
     }
 
@@ -187,7 +191,7 @@ public class CacheBreakdownProtectionService {
         try {
             cacheManager.getCache(cacheName).evict(key);
             // 同时清除空结果缓存
-            String nullKey = "null:" + key;
+            String nullKey = buildNullCacheKey(cacheName, key);
             redisTemplate.delete(nullKey);
             log.debug("清除缓存成功: cacheName={}, key={}", cacheName, key);
         } catch (Exception e) {

@@ -115,6 +115,12 @@ public class ArticleController {
         if (article == null) {
             return ResponseEntity.notFound().build();
         }
+        // 未发布草稿仅允许作者本人查看，防止越权读取 (IDOR)
+        if (article.getStatus() != null
+                && article.getStatus() != com.lumibee.hive.model.Article.ArticleStatus.published
+                && (user == null || !user.getId().equals(article.getUserId()))) {
+            return ResponseEntity.notFound().build();
+        }
 
         // 获取文章的总收藏数
         int favoriteCount = articleService.getFavoriteCount(article.getArticleId());
@@ -156,10 +162,22 @@ public class ArticleController {
             @ApiResponse(responseCode = "404", description = "文章不存在")
     })
     public ResponseEntity<ArticleDetailsDTO> getArticleById(
-            @Parameter(description = "文章ID") @PathVariable("articleId") int articleId) {
+            @Parameter(description = "文章ID") @PathVariable("articleId") int articleId,
+            @AuthenticationPrincipal Principal principal) {
 
         // 根据 ID 获取文章
         ArticleDetailsDTO article = articleService.getArticleById(articleId);
+        if (article == null) {
+            return ResponseEntity.notFound().build();
+        }
+        // 未发布草稿仅允许作者本人访问，防止未授权遍历 articleId 读取他人草稿 (IDOR)
+        if (article.getStatus() != null
+                && article.getStatus() != com.lumibee.hive.model.Article.ArticleStatus.published) {
+            User currentUser = userService.getCurrentUserFromPrincipal(principal);
+            if (currentUser == null || !currentUser.getId().equals(article.getUserId())) {
+                return ResponseEntity.notFound().build();
+            }
+        }
         return ResponseEntity.ok(article);
     }
 

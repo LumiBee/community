@@ -91,6 +91,8 @@ public class OkHttpConfig {
                     if (retry < maxRetries) {
                         response.close();
                         response = null;
+                    } else {
+                        return response;
                     }
                 } catch (IOException e) {
                     exception = e;
@@ -100,7 +102,7 @@ public class OkHttpConfig {
                 }
 
                 try {
-                    Thread.sleep((long) (Math.pow(2, retry) * 1000)); //  指数退避
+                    Thread.sleep((long) (Math.pow(2, retry) * 1000)); // 指数退避
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt(); // 恢复中断状态
                     throw new IOException("Interrupted while waiting to retry", e);
@@ -108,10 +110,9 @@ public class OkHttpConfig {
             }
 
             if (response != null) {
-                response.close(); // 确保响应被关闭
+                return response;
             }
-            // 如果所有重试都失败了，抛出最后一个异常
-            throw exception;
+            throw exception != null ? exception : new IOException("Request failed after retries");
         }
     }
 
@@ -147,7 +148,8 @@ public class OkHttpConfig {
         public Response intercept(@NotNull Chain chain) throws IOException {
             Request original = chain.request();
 
-            if (original.url().host().contains("deepseek.com")) {
+            String host = original.url().host().toLowerCase();
+            if ("deepseek.com".equals(host) || host.endsWith(".deepseek.com")) {
                 Request.Builder builder = original.newBuilder()
                         .header("Authorization", "Bearer " + apiKey)
                         .header("Content-Type", "application/json");

@@ -57,7 +57,7 @@ class CacheBreakdownProtectionServiceTest {
         Cache cache = mock(Cache.class);
         when(cacheManager.getCache("articles")).thenReturn(cache);
         when(cache.get("missing-key", Object.class)).thenReturn(null);
-        when(redisTemplate.hasKey("null:missing-key")).thenReturn(true);
+        when(redisTemplate.hasKey("null:articles:missing-key")).thenReturn(true);
 
         String result = protectionService.getWithBreakdownProtection("articles", "missing-key", () -> "should-not-run");
 
@@ -71,7 +71,7 @@ class CacheBreakdownProtectionServiceTest {
         Cache cache = mock(Cache.class);
         when(cacheManager.getCache("articles")).thenReturn(cache);
         when(cache.get("slug-2", Object.class)).thenReturn(null);
-        when(redisTemplate.hasKey("null:slug-2")).thenReturn(false);
+        when(redisTemplate.hasKey("null:articles:slug-2")).thenReturn(false);
         when(distributedLockUtil.executeWithLock(eq("lock:cache:articles:slug-2"), any(Supplier.class), anyLong(), anyLong()))
                 .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
 
@@ -88,7 +88,7 @@ class CacheBreakdownProtectionServiceTest {
         ValueOperations<String, Object> valueOps = mock(ValueOperations.class);
         when(cacheManager.getCache("articles")).thenReturn(cache);
         when(cache.get("ghost", Object.class)).thenReturn(null);
-        when(redisTemplate.hasKey("null:ghost")).thenReturn(false);
+        when(redisTemplate.hasKey("null:articles:ghost")).thenReturn(false);
         when(redisTemplate.opsForValue()).thenReturn(valueOps);
         when(distributedLockUtil.executeWithLock(eq("lock:cache:articles:ghost"), any(Supplier.class), anyLong(), anyLong()))
                 .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
@@ -96,6 +96,6 @@ class CacheBreakdownProtectionServiceTest {
         String result = protectionService.getWithBreakdownProtection("articles", "ghost", () -> null);
 
         assertNull(result);
-        verify(valueOps).set(eq("null:ghost"), eq("null"), eq(60L), eq(TimeUnit.SECONDS));
+        verify(valueOps).set(eq("null:articles:ghost"), eq("null"), eq(60L), eq(TimeUnit.SECONDS));
     }
 }

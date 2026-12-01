@@ -7,6 +7,7 @@ import java.util.Collections;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 
 import com.baomidou.mybatisplus.annotation.FieldFill;
@@ -26,6 +27,7 @@ public class User implements UserDetails, Principal {
     private Long id;
 
     private String name;
+    @JsonIgnore
     private String token;
 
     @TableField(fill = FieldFill.INSERT)
@@ -38,7 +40,9 @@ public class User implements UserDetails, Principal {
     private String email;
     @JsonIgnore
     private String password;
+    @JsonIgnore
     private String githubId;
+    @JsonIgnore
     private String qqOpenId;
     private String backgroundImgUrl;
     private UserRole role;
@@ -66,7 +70,8 @@ public class User implements UserDetails, Principal {
     @Override
     @JsonIgnore
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        return Collections.emptyList();
+        String roleName = (this.role != null ? this.role.name() : UserRole.regular.name()).toUpperCase();
+        return Collections.singletonList(new SimpleGrantedAuthority("ROLE_" + roleName));
     }
 
     @Override
