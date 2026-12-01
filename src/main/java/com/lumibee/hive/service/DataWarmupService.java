@@ -313,7 +313,11 @@ public class DataWarmupService {
             }
         }
 
-        articleRepository.saveAll(documents);
+        try {
+            articleRepository.saveAll(documents);
+        } catch (Exception e) {
+            log.warn("Elasticsearch 预热同步跳过（ES 未启动或不可达）: {}", e.getMessage());
+        }
 
     }
 

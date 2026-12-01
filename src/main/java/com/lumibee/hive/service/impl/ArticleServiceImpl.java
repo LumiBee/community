@@ -840,7 +840,11 @@ public class ArticleServiceImpl implements ArticleService {
         if (result == 0) {
             throw new RuntimeException("删除文章失败");
         }
-        articleRepository.deleteById(articleId);
+        try {
+            articleRepository.deleteById(articleId);
+        } catch (Exception e) {
+            log.warn("Elasticsearch 删除文章索引失败（ES 可能未启动），已忽略: articleId={}, error={}", articleId, e.getMessage());
+        }
 
         // 更新 Redis 计数器
         try {

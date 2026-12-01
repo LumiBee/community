@@ -6,7 +6,7 @@ import org.springframework.data.elasticsearch.annotations.Document;
 import org.springframework.data.elasticsearch.annotations.Field;
 import org.springframework.data.elasticsearch.annotations.FieldType;
 
-@Document(indexName = "#{@elasticsearchProperties.indexName}")
+@Document(indexName = "#{@elasticsearchProperties.indexName}", createIndex = false)
 @Data
 public class ArticleDocument {
     @Id

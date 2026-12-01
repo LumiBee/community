@@ -5,6 +5,7 @@ import org.springframework.ai.reader.pdf.PagePdfDocumentReader;
 import org.springframework.ai.reader.pdf.config.PdfDocumentReaderConfig;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -16,13 +17,23 @@ import java.util.List;
 @Service
 public class KnowledgeBaseService {
 
-    private final VectorStore vectorStore;
+    private final ObjectProvider<VectorStore> vectorStoreProvider;
 
-    public KnowledgeBaseService(VectorStore vectorStore) {
-        this.vectorStore = vectorStore;
+    public KnowledgeBaseService(ObjectProvider<VectorStore> vectorStoreProvider) {
+        this.vectorStoreProvider = vectorStoreProvider;
     }
 
     public void processAndStorePdf(MultipartFile file) throws IOException {
+        VectorStore vectorStore;
+        try {
+            vectorStore = vectorStoreProvider.getIfAvailable();
+        } catch (Exception e) {
+            throw new IllegalStateException("Elasticsearch 向量库未连接，请先启动 Elasticsearch 服务", e);
+        }
+        if (vectorStore == null) {
+            throw new IllegalStateException("Elasticsearch 向量库未配置或不可用");
+        }
+
         File tempFile = File.createTempFile("pdf", ".pdf");
         try {
             file.transferTo(tempFile);
