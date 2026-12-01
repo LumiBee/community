@@ -133,6 +133,7 @@ public class ProfileController {
             response.put("articleCount", articleCount);
             response.put("followersCount", fans);
             response.put("followingsCount", followings);
+            response.put("followingCount", followings); // 兼容旧版前端字段名
             response.put("articles", articlePage);
             response.put("isOwner", isOwner);
             response.put("isFollowed", isFollowed);

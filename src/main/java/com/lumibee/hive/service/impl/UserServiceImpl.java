@@ -119,7 +119,6 @@ public class UserServiceImpl implements UserService, UserDetailsService {
      * @return 粉丝数量
      */
     @Override
-    @Cacheable(value = "users::count", key = "'fans::' + #id")
     @Transactional(readOnly = true)
     public int countFansByUserId(long id) {
         Integer count = userFollowingMapper.countFansByUserId(id);
