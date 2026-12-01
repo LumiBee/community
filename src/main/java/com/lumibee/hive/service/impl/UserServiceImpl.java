@@ -122,13 +122,10 @@ public class UserServiceImpl implements UserService, UserDetailsService {
     @Cacheable(value = "users::count", key = "'fans::' + #id")
     @Transactional(readOnly = true)
     public int countFansByUserId(long id) {
-        if (!redisCounterService.existsUserFansCount(id)) {
-            Integer count = userFollowingMapper.countFansByUserId(id);
-            // 将数据库中的粉丝数写入Redis缓存
-            redisCounterService.setUserFansCount(id, count);
-        }
-
-        return redisCounterService.getUserFansCount(id);
+        Integer count = userFollowingMapper.countFansByUserId(id);
+        int safeCount = count != null ? count : 0;
+        redisCounterService.setUserFansCount(id, safeCount);
+        return safeCount;
     }
 
     /**
@@ -138,16 +135,12 @@ public class UserServiceImpl implements UserService, UserDetailsService {
      * @return 关注数量
      */
     @Override
-    @Cacheable(value = "users::count", key = "'followers::' + #id")
     @Transactional(readOnly = true)
     public int countFollowingByUserId(long id) {
-        if (!redisCounterService.existsUserFollowCount(id)) {
-            Integer count = userFollowingMapper.countFollowingByUserId(id);
-            // 将数据库中的粉丝数写入Redis缓存
-            redisCounterService.setUserFollowCount(id, count);
-        }
-
-        return redisCounterService.getUserFollowCount(id);
+        Integer count = userFollowingMapper.countFollowingByUserId(id);
+        int safeCount = count != null ? count : 0;
+        redisCounterService.setUserFollowCount(id, safeCount);
+        return safeCount;
     }
 
     /**

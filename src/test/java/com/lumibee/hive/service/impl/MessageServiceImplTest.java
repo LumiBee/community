@@ -55,7 +55,7 @@ class MessageServiceImplTest {
     @Test
     void sendMessageByUsernameShouldSucceed() {
         when(userService.selectByName("bob")).thenReturn(bob);
-        when(userService.isFollowing(2L, 1L)).thenReturn(true);
+        when(userService.isFollowing(1L, 2L)).thenReturn(true);
         when(userService.selectById(1L)).thenReturn(alice);
         when(privateMessageMapper.insert(any(PrivateMessage.class))).thenAnswer(inv -> {
             PrivateMessage msg = inv.getArgument(0);
@@ -75,7 +75,7 @@ class MessageServiceImplTest {
     @Test
     void sendMessageToUnfollowedUserWithoutHistoryShouldThrow() {
         when(userService.selectById(2L)).thenReturn(bob);
-        when(userService.isFollowing(2L, 1L)).thenReturn(false);
+        when(userService.isFollowing(1L, 2L)).thenReturn(false);
         when(privateMessageMapper.countConversationMessages(1L, 2L)).thenReturn(0L);
 
         IllegalArgumentException ex = assertThrows(
@@ -87,7 +87,7 @@ class MessageServiceImplTest {
     @Test
     void replyInExistingConversationWithoutFollowingShouldSucceed() {
         when(userService.selectById(2L)).thenReturn(bob);
-        when(userService.isFollowing(2L, 1L)).thenReturn(false);
+        when(userService.isFollowing(1L, 2L)).thenReturn(false);
         when(privateMessageMapper.countConversationMessages(1L, 2L)).thenReturn(1L);
         when(userService.selectById(1L)).thenReturn(alice);
         when(privateMessageMapper.insert(any(PrivateMessage.class))).thenAnswer(inv -> {

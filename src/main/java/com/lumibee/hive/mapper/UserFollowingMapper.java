@@ -17,8 +17,9 @@ public interface UserFollowingMapper extends BaseMapper<Follower> {
     void unfollowUser(@Param("userId") Long userId, @Param("followerId") Long followerId);
     @Insert("INSERT INTO following (user_id, follower_id) VALUES (#{userId}, #{followerId})")
     void followUser(@Param("userId") Long userId, @Param("followerId") Long followerId);
-    @Select("SELECT COUNT(*) FROM following WHERE follower_id = #{id}")
-    Integer countFansByUserId(@Param("id") Long id);
+    // following 表中 user_id 为被关注者，follower_id 为关注者（与 findFans / findFollowing 保持一致）
     @Select("SELECT COUNT(*) FROM following WHERE user_id = #{id}")
+    Integer countFansByUserId(@Param("id") Long id);
+    @Select("SELECT COUNT(*) FROM following WHERE follower_id = #{id}")
     Integer countFollowingByUserId(@Param("id") Long id);
 }

@@ -55,7 +55,8 @@ public class MessageServiceImpl implements MessageService {
         }
 
         // 仅允许向已关注用户发起私信；若双方已有历史会话则允许直接回复
-        boolean isFollowing = userService.isFollowing(receiver.getId(), senderId);
+        // 注意：userService.isFollowing(followerId, targetUserId) 表示 followerId 是否关注了 targetUserId
+        boolean isFollowing = userService.isFollowing(senderId, receiver.getId());
         if (!isFollowing && privateMessageMapper.countConversationMessages(senderId, receiver.getId()) <= 0) {
             throw new IllegalArgumentException("仅支持向已关注的用户发起私信");
         }
