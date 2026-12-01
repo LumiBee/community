@@ -1,74 +1,59 @@
 # LumiBee Hive
 
-LumiBee Hive 是一个基于 Spring Boot 3 和 Java 17 构建的现代化、功能丰富的后端应用程序。它集成了一系列尖端技术，旨在提供一个高性能、可扩展且智能的基础平台，适用于社区、知识库或任何需要复杂后端支持的应用程序。
+LumiBee Hive 是一个基于 **Spring Boot 3.5 + Java 21** 构建的技术博客与开发者知识社区后端，集成多级缓存、Elasticsearch 全文/向量检索、RAG 知识库问答与 ReAct 智能体能力。
 
 ## ✨ 主要特性
 
-- **安全认证**: 基于 Spring Security 和 JWT 的强大用户认证与授权系统。
-- **高效数据持久化**: 使用 MySQL 和 MyBatis-Plus，结合 Druid 连接池，实现高效的数据管理。
-- **全文搜索**: 集成 Elasticsearch，提供强大的实时全文搜索能力。
-- **AI 能力集成**: 内置 Spring AI 并对接阿里巴巴通义千问（Dashscope），轻松实现智能问答、内容生成等功能。
-- **自动化API文档**: 通过 OpenAPI 3 (Swagger) 自动生成交互式 API 文档，方便前端对接和测试。
-- **多级缓存**: 融合 Caffeine 和 Redis，实现本地加分布式多级缓存，显著提升应用性能。
-- **分布式锁**: 采用 Redisson 实现可靠的分布式锁，确保分布式环境下的数据一致性。
-- **云存储支持**: 支持文件上传至本地或阿里云 OSS，灵活应对不同存储需求。
-- **全方位监控**: 通过 Spring Boot Actuator 暴露监控端点，并可与 Prometheus 集成，实现应用性能的实时监控。
-- **平滑数据库迁移**: 使用 Flyway 管理数据库版本，让数据库结构变更和数据迁移自动化、版本化。
+- **安全认证**: 基于 Spring Security、JWT 与 GitHub OAuth2 的无状态认证授权。
+- **高效数据持久化**: 使用 MySQL 8、MyBatis-Plus、Druid 连接池与 Flyway 数据库版本迁移。
+- **多级缓存与高并发保护**: 融合 Caffeine 本地缓存、Redis 分布式缓存与 Redisson 分布式锁，支持缓存击穿保护、热点预热及计数器异步落库。
+- **全文检索与向量存储**: 集成 Elasticsearch，同时支撑社区文章全文搜索与知识库文档向量检索。
+- **AI Agent 与 RAG 问答**: 基于 Spring AI 接入阿里云通义千问（DashScope），实现 PDF 知识库向量化、查询重写、SSE 流式问答及多步 ReAct 智能体（BeeManus）。
+- **站内私信与社区互动**: 支持文章发布/草稿、评论、收藏夹、作品集、关注/粉丝、每日签到及用户间站内私信。
+- **可观测性与 API 文档**: 集成 OpenAPI 3 (Swagger UI)、Spring Boot Actuator 与 Prometheus 指标采集。
 
 ## 🛠️ 技术栈
 
 | 类别 | 技术 |
 | --- | --- |
-| **核心框架** | Spring Boot 3, Spring Framework 6 |
-| **编程语言** | Java 17 |
+| **核心框架** | Spring Boot 3.5, Spring Framework 6 |
+| **编程语言** | Java 21 |
 | **数据访问** | MyBatis-Plus, Druid, Flyway |
-| **数据库** | MySQL 8, Redis |
-| **搜索** | Elasticsearch |
-| **缓存** | Spring Cache, Caffeine, Redisson |
-| **安全** | Spring Security, JWT, OAuth2 |
-| **AI** | Spring AI, Alibaba Dashscope |
-| **API** | RESTful API, OpenAPI 3 (Swagger UI) |
-| **DevOps** | Maven, Docker, Actuator, Prometheus |
-| **云服务** | 阿里云 OSS |
+| **数据库与缓存** | MySQL 8, Redis, Caffeine, Redisson |
+| **搜索与向量** | Elasticsearch |
+| **安全认证** | Spring Security, JWT, GitHub OAuth2 |
+| **AI 能力** | Spring AI, Alibaba DashScope, RAG, ReAct Agent |
+| **API 与监控** | RESTful API, OpenAPI 3, Actuator, Prometheus |
+| **部署与存储** | Maven, Docker Compose, 阿里云 OSS / 本地存储 |
 
 ## 🚀 快速开始
 
 ### 环境要求
 
-- JDK 17+
-- Maven 3.8+
-- MySQL 8.0+
-- Redis 6.0+
-- Elasticsearch 8.0+
+- JDK 21+
+- Maven 3.9+（或直接使用项目自带 `./mvnw`）
+- MySQL 8.0+ / Redis 7.0+ / Elasticsearch 8.x
 
-### 启动步骤
+### 本地与 Docker 启动
 
-1.  **克隆项目**
-    ```bash
-    git clone https://github.com/your-username/hive.git
-    cd hive
-    ```
+1. **配置环境变量**
+   ```bash
+   cp .env.example .env
+   # 编辑 .env，填入 DB_PASSWORD、JWT_SECRET、DASHSCOPE_API_KEY 等本地配置
+   ```
 
-2.  **数据库设置**
-    - 在 MySQL 中创建一个新的数据库，例如 `community`。
-    - Flyway 将在应用首次启动时自动处理表的创建和初始化。
+2. **Docker Compose 一键启动（推荐）**
+   ```bash
+   cp docker-compose.example.yml docker-compose.yml
+   docker compose up -d --build
+   ```
 
-3.  **配置应用程序**
-    - 复制或重命名 `src/main/resources/application.yml`。
-    - 修改以下关键配置以匹配您的本地环境：
-      - `spring.datasource`: 配置您的 MySQL URL、用户名和密码。
-      - `spring.redis`: 配置您的 Redis 地址和密码。
-      - `spring.ai.dashscope.api-key`: 填入您的阿里巴巴 Dashscope API Key。
-      - `jwt.secret`: **强烈建议**修改为一个长且随机的字符串，用于生产环境。
-      - 其他第三方API Key（如 `qweather`, `search-api`）根据需要配置。
+3. **本地 Maven 运行**
+   ```bash
+   ./mvnw spring-boot:run
+   ```
 
-4.  **运行项目**
-    ```bash
-    mvn spring-boot:run
-    ```
-
-5.  **访问应用**
-    - 应用启动后，API 服务将在 `http://localhost:8090/api` 上可用。
+应用启动后，API 服务运行在 `http://localhost:8090/api`。
 
 ## 📄 API 文档
 

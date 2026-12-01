@@ -102,8 +102,9 @@ public class SecurityConfig {
                             .requestMatchers("/", "/css/**", "/js/**", "/img/**", "/favicon.ico").permitAll()
                             .requestMatchers("/login", "/signup", "/home", "/articles", "/articles/**",
                                     "/portfolios", "/portfolios/**", "/profile/**", "/about",
-                                    "/tags", "/tags/**", "/actuator/**")
+                                    "/tags", "/tags/**")
                             .permitAll() // 前端页面路由
+                            .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll() // 仅放行基础健康检查
 
                             // 3. 认证相关接口（登录、注册、登出）
                             .requestMatchers("/login", "/login/oauth2", "/signup", "/auth/refresh").permitAll()
@@ -116,7 +117,7 @@ public class SecurityConfig {
                             .requestMatchers(HttpMethod.GET, "/tags/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/articles/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/article/**").permitAll() // 获取文章详情
-                            .requestMatchers(HttpMethod.GET, "portfolios").permitAll()
+                            .requestMatchers(HttpMethod.GET, "/portfolios").permitAll()
                             .requestMatchers(HttpMethod.GET, "/portfolio/**").permitAll() // 获取作品集详情
                             .requestMatchers(HttpMethod.GET, "/profile/**").permitAll() // 获取用户资料（查看）
                             .requestMatchers(HttpMethod.GET, "/user/current").permitAll()
@@ -155,8 +156,9 @@ public class SecurityConfig {
                             .requestMatchers(HttpMethod.POST, "/comments/**").authenticated() // 添加评论
                             .requestMatchers(HttpMethod.PUT, "/comments/**").authenticated() // 更新评论
 
-                            // 11. 需要认证的操作 - AI相关
+                            // 11. 需要认证的操作 - AI与站内私信相关
                             .requestMatchers("/ai/**").authenticated()
+                            .requestMatchers("/messages/**").authenticated()
 
                             // 12. 其他请求默认需要认证（更安全的做法）
                             .anyRequest().authenticated();

@@ -51,9 +51,9 @@ spring:
     active: dev  # 默认激活dev配置
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/community?useUnicode=true&characterEncoding=utf8mb4&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
-    username: root
-    password: cgqlbh114514
+    url: ${DB_URL:jdbc:mysql://localhost:3306/community?useUnicode=true&characterEncoding=utf8mb4&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
     # Druid 连接池配置优化
     druid:
       initial-size: 5              # 初始连接数
@@ -76,11 +76,11 @@ spring:
         url-pattern: /*
         exclusions: "*.js,*.gif,*.jpg,*.png,*.css,*.ico,/druid/*"
       stat-view-servlet:
-        enabled: true
+        enabled: ${DRUID_STAT_ENABLED:false}
         url-pattern: /druid/*
         reset-enable: false
-        login-username: admin
-        login-password: admin123
+        login-username: ${DRUID_USERNAME:admin}
+        login-password: ${DRUID_PASSWORD:}
 
   servlet:
     multipart:
@@ -97,13 +97,13 @@ spring:
         same-site: lax
   ai:
     dashscope:
-      api-key: "placeholder_dashscope_key"
+      api-key: ${DASHSCOPE_API_KEY:}
     vectorstore:
       elasticsearch:
-        index-name: "hivelumi_knowledge"
+        index-name: ${ES_VECTOR_INDEX:hivelumi_knowledge}
         dimensions: 1536 # Dashscope default usually 1536
   elasticsearch:
-    uris: "http://localhost:9200"
+    uris: ${ES_URIS:http://localhost:9200}
   
   # 缓存配置
   cache:
@@ -174,7 +174,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,prometheus,env,beans,configprops
+        include: health,info,metrics,prometheus
       base-path: /actuator
   endpoint:
     health:
@@ -222,12 +222,12 @@ logging:
 
 qweather:
   api:
-    key: "placeholder_weather_key"
-    weather-base-url: "https://devapi.qweather.com/v7/weather"
-    geo-base-url: "https://geoapi.qweather.com/v2/city"
+    key: ${QWEATHER_API_KEY:}
+    weather-base-url: ${QWEATHER_WEATHER_BASE_URL:https://devapi.qweather.com/v7/weather}
+    geo-base-url: ${QWEATHER_GEO_BASE_URL:https://geoapi.qweather.com/v2/city}
 
 search-api:
-  api-key: "placeholder_search_key"
+  api-key: ${SEARCH_API_KEY:}
 
 # Swagger/OpenAPI 配置
 springdoc:
@@ -244,5 +244,5 @@ springdoc:
 
 # JWT 配置（仅用于开发/默认值，生产请通过环境变量覆盖）
 jwt:
-  secret: "change_this_dev_secret_key_please_change_to_strong_random"
-  expiration: 86400000 # 24小时，单位: 毫秒
+  secret: ${JWT_SECRET:change_this_dev_secret_key_please_change_to_strong_random}
+  expiration: ${JWT_EXPIRATION:86400000} # 24小时，单位: 毫秒

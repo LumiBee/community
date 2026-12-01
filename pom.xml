@@ -102,18 +102,7 @@
             <artifactId>logging-interceptor</artifactId>
             <version>4.12.0</version>
         </dependency>
-        <!-- Fastjson2: 阿里巴巴的高性能JSON解析库 -->
-        <dependency>
-            <groupId>com.alibaba.fastjson2</groupId>
-            <artifactId>fastjson2</artifactId>
-            <version>2.0.57</version>
-        </dependency>
-        <!-- MyBatis Spring Boot Starter: 整合MyBatis数据持久层框架 -->
-        <dependency>
-            <groupId>org.mybatis.spring.boot</groupId>
-            <artifactId>mybatis-spring-boot-starter</artifactId>
-            <version>3.0.4</version>
-        </dependency>
+        <!-- 已移除未使用的 Fastjson2 及与 MyBatis-Plus 重复的 mybatis-spring-boot-starter -->
         <!-- Druid: 阿里巴巴的数据库连接池，提供强大的监控和扩展功能 -->
         <dependency>
             <groupId>com.alibaba</groupId>
@@ -361,15 +350,6 @@
             <artifactId>flyway-mysql</artifactId>
         </dependency>
 
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-actuator</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>io.micrometer</groupId>
-            <artifactId>micrometer-registry-prometheus</artifactId>
-        </dependency>
-
     </dependencies>
 
     <build>
@@ -407,9 +387,9 @@
                 <artifactId>flyway-maven-plugin</artifactId>
                 <version>11.7.2</version>
                 <configuration>
-                    <url>jdbc:mysql://localhost:3306/community?useUnicode=true&amp;characterEncoding=utf8</url>
-                    <user>root</user>
-                    <password>cgqlbh114514</password>
+                    <url>${env.DB_URL}</url>
+                    <user>${env.DB_USERNAME}</user>
+                    <password>${env.DB_PASSWORD}</password>
                 </configuration>
             </plugin>
 

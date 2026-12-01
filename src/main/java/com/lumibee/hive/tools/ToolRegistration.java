@@ -26,17 +26,16 @@ public class ToolRegistration {
         WebSearchTool webSearchTool = new WebSearchTool(searchApiKey);
         WebScrapingTool webScrapingTool = new WebScrapingTool();
         ResourceDownloadTool resourceDownloadTool = new ResourceDownloadTool();
-        TerminalOperationTool terminalOperationTool = new TerminalOperationTool();
         PDFGenerationTool pdfGenerationTool = new PDFGenerationTool();
         TimeTool timeTool = new TimeTool();
         WeatherQueryTool weatherQueryTool = new WeatherQueryTool(qweatherApiKey, qweatherApiBaseUrl, geoApiBaseUrl, HttpClient.newHttpClient());
         TerminateTool terminateTool = new TerminateTool();
+        // 注意：出于生产安全考虑，移除 TerminalOperationTool，防止 AI Agent 触发任意命令执行 (RCE)
         return ToolCallbacks.from(
             fileOperationTool,
             webSearchTool,
             webScrapingTool,
             resourceDownloadTool,
-            terminalOperationTool,
             pdfGenerationTool,
             timeTool,
             weatherQueryTool,

@@ -1,0 +1,17 @@
+[
+  {
+    "question": "Spring Boot 中如何使用多级缓存防止缓存击穿？",
+    "expected_keywords": ["Caffeine", "Redis", "分布式锁", "双重检查"],
+    "file_name": null
+  },
+  {
+    "question": "Elasticsearch 在 RAG 系统中起什么作用？",
+    "expected_keywords": ["向量", "检索", "相似度", "上下文"],
+    "file_name": null
+  },
+  {
+    "question": "JWT 无状态认证的优点和需要注意的安全问题有哪些？",
+    "expected_keywords": ["Token", "无状态", "过期", "密钥"],
+    "file_name": null
+  }
+]
