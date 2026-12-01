@@ -103,7 +103,7 @@ public class PortfolioServiceImpl implements PortfolioService {
         }
 
         if (portfolios == null || portfolios.isEmpty()) {
-            return List.of();
+            return new ArrayList<>();
         }
 
         // 获取所有用户ID

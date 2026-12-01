@@ -124,7 +124,7 @@ public class SecurityConfig {
                             .requestMatchers(HttpMethod.GET, "/profile/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/user/current").permitAll()
                             .requestMatchers(HttpMethod.GET, "/comments/**").permitAll()
-                            .requestMatchers("/uploads/**").permitAll()
+                            .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
 
                             // 6. Swagger 文档
                             .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/api-docs/**", "/v3/api-docs/**").permitAll()

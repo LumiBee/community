@@ -3,8 +3,15 @@ package com.lumibee.hive.service.impl;
 import com.lumibee.hive.service.*;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import javax.imageio.ImageIO;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -144,8 +151,33 @@ public class ImgServiceImpl implements ImgService {
         // 检查文件类型
         String originalFilename = StringUtils.cleanPath(Objects.requireNonNull(imgFile.getOriginalFilename()));
         String fileExtension = extractExtension(originalFilename);
-        if (!allowedExtensions.contains(fileExtension)) {
+        Set<String> allowedExtensionSet = Arrays.stream(allowedExtensions.split(","))
+                .map(ext -> ext.trim().toLowerCase(Locale.ROOT))
+                .filter(ext -> !ext.isEmpty())
+                .collect(Collectors.toSet());
+        if (fileExtension.isEmpty() || !allowedExtensionSet.contains(fileExtension)) {
             throw new IllegalArgumentException("Only " + allowedExtensions + " files are allowed for avatars");
+        }
+        if (!isValidImageContent(imgFile, fileExtension)) {
+            throw new IllegalArgumentException("Invalid image file content");
+        }
+    }
+
+    private boolean isValidImageContent(MultipartFile file, String ext) {
+        try (InputStream is = file.getInputStream()) {
+            byte[] header = new byte[12];
+            int read = is.read(header);
+            if (read < 4) {
+                return false;
+            }
+            if ("webp".equals(ext)) {
+                return read >= 12
+                        && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                        && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P';
+            }
+            return ImageIO.read(file.getInputStream()) != null;
+        } catch (IOException e) {
+            return false;
         }
     }
 
@@ -203,8 +235,8 @@ public class ImgServiceImpl implements ImgService {
 
     private String extractExtension(String filename) {
         if (filename == null || !filename.contains(".")) {
-            return "jpg";
+            return "";
         }
-        return filename.substring(filename.lastIndexOf(".") + 1);
+        return filename.substring(filename.lastIndexOf(".") + 1).toLowerCase(Locale.ROOT);
     }
 }

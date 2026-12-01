@@ -2,6 +2,7 @@ package com.lumibee.hive.config;
 
 import com.itextpdf.io.exceptions.IOException;
 import com.lumibee.hive.model.User;
+import com.lumibee.hive.security.oauth.HttpCookieOAuth2AuthorizationRequestRepository;
 import com.lumibee.hive.service.UserService;
 import com.lumibee.hive.utils.JwtUtil;
 import jakarta.servlet.ServletException;
@@ -9,12 +10,12 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.core.user.OAuth2User;
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
 import org.springframework.stereotype.Component;
-import org.springframework.web.util.UriComponentsBuilder;
 
 @Component
 @Log4j2
@@ -25,6 +26,9 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
 
     @Autowired
     private JwtUtil jwtUtil;
+
+    @Autowired
+    private HttpCookieOAuth2AuthorizationRequestRepository authRequestRepository;
 
     @Override
     public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response,
@@ -54,22 +58,24 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
         String token = jwtUtil.generateToken(user.getId(), user.getName());
         log.info("JWT token生成成功: {}", token.substring(0, Math.min(20, token.length())) + "...");
 
-        // 设置 HttpOnly Cookie 以便前端可直接依赖 Cookie 访问
-        jakarta.servlet.http.Cookie jwtCookie = new jakarta.servlet.http.Cookie("jwt_token", token);
-        jwtCookie.setHttpOnly(true);
-        jwtCookie.setPath("/");
+        boolean secureCookie = !isLocalhost(request.getServerName()) || request.isSecure();
         long expiresInSec = Math.max(0L, (jwtUtil.getExpirationDateFromToken(token).getTime() - System.currentTimeMillis()) / 1000);
-        jwtCookie.setMaxAge((int) Math.min(Integer.MAX_VALUE, expiresInSec));
-        response.addCookie(jwtCookie);
+        ResponseCookie jwtCookie = ResponseCookie.from("jwt_token", token)
+                .httpOnly(true)
+                .secure(secureCookie)
+                .sameSite("Lax")
+                .path("/")
+                .maxAge(expiresInSec)
+                .build();
+        response.addHeader(HttpHeaders.SET_COOKIE, jwtCookie.toString());
 
-        // 同时通过URL参数传给前端（可选）
+        // 使用 URL Fragment (#token=...) 传递，避免令牌出现在服务器日志与 Referer 头中
         String redirectUrl = isLocalhost(request.getServerName()) ?
-                "http://localhost:3000/callback?token=" + token :
-                "https://www.hivelumi.com/callback?token=" + token;
-        log.info("准备重定向到: {}", redirectUrl);
+                "http://localhost:3000/callback#token=" + token :
+                "https://www.hivelumi.com/callback#token=" + token;
+        log.info("准备重定向到 OAuth2 回调页");
         try {
-            new com.lumibee.hive.security.oauth.HttpCookieOAuth2AuthorizationRequestRepository()
-                    .removeAuthorizationRequestCookies(request, response);
+            authRequestRepository.removeAuthorizationRequestCookies(request, response);
         } catch (Exception ignore) {}
         getRedirectStrategy().sendRedirect(request, response, redirectUrl);
         log.info("=== OAuth2认证成功处理完成 ===");

@@ -14,12 +14,13 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.lumibee.hive.dto.PortfolioDetailsDTO;
-import com.lumibee.hive.mapper.PortfolioMapper;
 import com.lumibee.hive.model.Portfolio;
 import com.lumibee.hive.model.User;
-import com.lumibee.hive.service.ArticleService;
 import com.lumibee.hive.service.PortfolioService;
 import com.lumibee.hive.service.UserService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -32,13 +33,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 public class PortfolioController {
 
     @Autowired
-    private PortfolioMapper portfolioMapper;
-
-    @Autowired
     private PortfolioService portfolioService;
-
-    @Autowired
-    private ArticleService articleService;
 
     @Autowired
     private UserService userService;
@@ -88,7 +83,7 @@ public class PortfolioController {
             @ApiResponse(responseCode = "401", description = "用户未认证")
     })
     public ResponseEntity<Portfolio> createPortfolio(
-            @Parameter(description = "作品集创建请求") @RequestBody PortfolioCreateRequest request,
+            @Parameter(description = "作品集创建请求") @Valid @RequestBody PortfolioCreateRequest request,
             @AuthenticationPrincipal Principal principal) {
 
         if (request == null || request.getTitle() == null || request.getTitle().trim().isEmpty()) {
@@ -120,7 +115,10 @@ public class PortfolioController {
      * 作品集创建请求DTO
      */
     public static class PortfolioCreateRequest {
+        @NotBlank(message = "作品集标题不能为空")
+        @Size(max = 100, message = "作品集标题不能超过100个字符")
         private String title;
+        @Size(max = 500, message = "作品集描述不能超过500个字符")
         private String description;
 
         public String getTitle() {

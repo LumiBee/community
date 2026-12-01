@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.lumibee.hive.service.OkHttpAiService;
+import lombok.extern.log4j.Log4j2;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -19,6 +20,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
 @RequestMapping("/ai")
+@Log4j2
 @Tag(name = "AI 服务", description = "AI 相关的 API 接口，如文章摘要生成等")
 public class AiApiController {
 
@@ -97,10 +99,8 @@ public class AiApiController {
             
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            // 处理异常并返回错误信息
-            System.err.println("生成摘要失败: " + e.getMessage());
-            e.printStackTrace();
-            return ResponseEntity.status(500).body(new SummaryResponse("生成摘要失败，请稍后再试。错误: " + e.getMessage()));
+            log.error("生成摘要失败", e);
+            return ResponseEntity.status(500).body(new SummaryResponse("生成摘要失败，请稍后再试。"));
         }
     }
 }

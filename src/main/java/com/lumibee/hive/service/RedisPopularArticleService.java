@@ -150,19 +150,19 @@ public class RedisPopularArticleService {
 
             if (articleIds == null || articleIds.isEmpty()) {
                 log.debug("Redis 中没有热门文章数据");
-                return List.of();
+                return new ArrayList<>();
             }
 
             List<String> result = articleIds.stream()
                     .map(Object::toString)
-                    .toList();
+                    .collect(java.util.stream.Collectors.toList());
 
             log.debug("获取热门文章ID列表: limit={}, count={}", limit, result.size());
             return result;
 
         } catch (Exception e) {
             log.error("获取热门文章ID列表失败: limit={}", limit, e);
-            return List.of();
+            return new ArrayList<>();
         }
     }
 
@@ -207,7 +207,7 @@ public class RedisPopularArticleService {
         try {
             if (articleIds == null || articleIds.isEmpty()) {
                 log.debug("文章ID列表为空");
-                return List.of();
+                return new ArrayList<>();
             }
 
             // 使用HMGET批量获取文章摘要JSON字符串
@@ -238,7 +238,7 @@ public class RedisPopularArticleService {
 
         } catch (Exception e) {
             log.error("批量获取文章摘要失败: articleIds={}", articleIds, e);
-            return List.of();
+            return new ArrayList<>();
         }
     }
 

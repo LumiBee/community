@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 
 import com.lumibee.hive.mapper.ArticleMapper;
 import com.lumibee.hive.model.Article;
+import com.lumibee.hive.utils.RedisScanUtil;
 import lombok.extern.log4j.Log4j2;
 
 /**
@@ -853,7 +854,7 @@ public class RedisCounterService {
      * 获取所有计数器键
      */
     public Set<String> getAllCounterKeys() {
-        Set<String> keys = redisTemplate.keys(COUNTER_PREFIX + "*");
+        Set<String> keys = RedisScanUtil.scanKeys(redisTemplate, COUNTER_PREFIX + "*");
         return keys != null ? keys : java.util.Collections.emptySet();
     }
 
@@ -861,7 +862,7 @@ public class RedisCounterService {
      * 获取计数器总数
      */
     public int getTotalCounters() {
-        Set<String> keys = redisTemplate.keys(COUNTER_PREFIX + "*");
+        Set<String> keys = RedisScanUtil.scanKeys(redisTemplate, COUNTER_PREFIX + "*");
         return keys != null ? keys.size() : 0;
     }
 

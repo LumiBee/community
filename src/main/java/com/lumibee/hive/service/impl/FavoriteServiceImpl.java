@@ -3,6 +3,7 @@ package com.lumibee.hive.service.impl;
 import com.lumibee.hive.service.*;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -148,8 +149,9 @@ public class FavoriteServiceImpl implements FavoriteService {
         List<Favorites> favoritesList = favoriteMapper.selectList(queryWrapper);
 
         if (favoritesList == null || favoritesList.isEmpty()) {
-            return List.of();
+            return new ArrayList<>();
         }
+        User owner = userMapper.selectById(userId);
         return favoritesList.stream().map(favorite -> {
             FavoriteDetailsDTO favoriteDTO = new FavoriteDetailsDTO();
             BeanUtils.copyProperties(favorite, favoriteDTO);
@@ -169,10 +171,12 @@ public class FavoriteServiceImpl implements FavoriteService {
                 favoriteDTO.setArticlesCount(articleFavoritesMapper.countArticlesInFavorite(favorite.getId()));
             }
 
-            favoriteDTO.setAvatarUrl(userMapper.selectById(favorite.getUserId()).getAvatarUrl());
-            favoriteDTO.setUserName(userMapper.selectById(favorite.getUserId()).getUsername());
+            if (owner != null) {
+                favoriteDTO.setAvatarUrl(owner.getAvatarUrl());
+                favoriteDTO.setUserName(owner.getUsername());
+            }
             return favoriteDTO;
-        }).toList();
+        }).collect(Collectors.toList());
 
     }
 

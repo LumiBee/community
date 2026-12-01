@@ -10,6 +10,7 @@ import com.lumibee.hive.dto.*;
 import org.jetbrains.annotations.NotNull;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -827,8 +828,12 @@ public class ArticleServiceImpl implements ArticleService {
             log.error("删除文章摘要缓存失败: articleId={}", articleId, e);
         }
 
-        if (article.getSlug() != null) {
-            Objects.requireNonNull(cacheManager.getCache("articleDetails")).evict(article.getSlug());
+        Cache detailCache = cacheManager.getCache("articles::detail");
+        if (detailCache != null) {
+            if (article.getSlug() != null) {
+                detailCache.evict(article.getSlug());
+            }
+            detailCache.evict(String.valueOf(articleId));
         }
 
         int result = articleMapper.deleteById(articleId);
@@ -876,9 +881,11 @@ public class ArticleServiceImpl implements ArticleService {
         }
     }
 
-    // TODO : 完善权限控制，确保只有管理员可以设置精选文章
     @Transactional
     public void setArticleFeatured(int articleId, boolean isFeatured, User.UserRole role) {
+        if (role != User.UserRole.admin) {
+            throw new SecurityException("仅管理员可设置精选文章");
+        }
         Article article = articleMapper.selectById(articleId);
         if (article == null) {
             throw new RuntimeException("文章不存在");
@@ -889,8 +896,12 @@ public class ArticleServiceImpl implements ArticleService {
         articleMapper.updateById(article);
 
         // 清除相关缓存
-        if (article.getSlug() != null) {
-            Objects.requireNonNull(cacheManager.getCache("articleDetails")).evict(article.getSlug());
+        Cache detailCache = cacheManager.getCache("articles::detail");
+        if (detailCache != null) {
+            if (article.getSlug() != null) {
+                detailCache.evict(article.getSlug());
+            }
+            detailCache.evict(String.valueOf(articleId));
         }
     }
 
@@ -979,7 +990,7 @@ public class ArticleServiceImpl implements ArticleService {
     @Override
     public LocalDateTime getArticleGmtModified(int articleId) {
         Article article = articleMapper.selectById(articleId);
-        return article.getGmtModified();
+        return article != null ? article.getGmtModified() : null;
     }
 
     private ArticleDetailsDTO convertToArticleDetailsDTO(Article article) {
@@ -1023,6 +1034,17 @@ public class ArticleServiceImpl implements ArticleService {
         Map<Integer, Integer> viewCounts = batchGetViewCountsFromRedis(articles);
         Map<Integer, Integer> likeCounts = batchGetLikeCountsFromRedis(articles);
 
+        List<Long> userIds = articles.stream()
+                .map(Article::getUserId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+        Map<Long, User> userMap = userIds.isEmpty()
+                ? Collections.emptyMap()
+                : userService.selectByIds(userIds).stream()
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+
         // 转换为DTO
         List<ArticleExcerptDTO> articleDTOList = articles.stream()
                 .map(article -> {
@@ -1041,7 +1063,7 @@ public class ArticleServiceImpl implements ArticleService {
                     }
 
                     // 获取用户信息
-                    User user = userService.selectById(article.getUserId());
+                    User user = userMap.get(article.getUserId());
                     if (user != null) {
                         dto.setUserName(user.getName());
                         dto.setAvatarUrl(user.getAvatarUrl());

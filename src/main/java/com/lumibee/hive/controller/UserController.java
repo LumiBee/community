@@ -22,6 +22,7 @@ import com.lumibee.hive.model.User;
 import com.lumibee.hive.service.RedisClearCacheService;
 import com.lumibee.hive.service.ImgService;
 import com.lumibee.hive.service.UserService;
+import lombok.extern.log4j.Log4j2;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -31,6 +32,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
 @RequestMapping("/user")
+@Log4j2
 @Tag(name = "用户管理", description = "用户，关注，更新资料相关的 API 接口")
 public class UserController {
 
@@ -184,7 +186,7 @@ public class UserController {
             return ResponseEntity.ok(response);
 
         } catch (IOException e) {
-            System.err.println("头像上传失败: " + e.getMessage());
+            log.error("头像上传失败", e);
             response.put("success", false);
             response.put("message", "头像上传失败，请稍后重试");
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
@@ -193,7 +195,7 @@ public class UserController {
             response.put("message", e.getMessage());
             return ResponseEntity.badRequest().body(response);
         } catch (Exception e) {
-            System.err.println("头像上传异常: " + e.getMessage());
+            log.error("头像上传异常", e);
             response.put("success", false);
             response.put("message", "头像上传失败，请稍后重试");
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
@@ -280,7 +282,7 @@ public class UserController {
                     redisClearCacheService.clearUserArticleCaches(currentUser.getId());
                 }
             } catch (Exception e) {
-                System.err.println("清理缓存失败: " + e.getMessage());
+                log.warn("清理缓存失败: {}", e.getMessage());
                 // 缓存清理失败不影响资料更新的成功
             }
 
@@ -293,27 +295,10 @@ public class UserController {
             response.put("message", e.getMessage());
             return ResponseEntity.badRequest().body(response);
         } catch (Exception e) {
-            System.err.println("更新用户资料失败: " + e.getMessage());
+            log.error("更新用户资料失败", e);
             response.put("success", false);
             response.put("message", "更新用户资料失败，请稍后重试");
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
         }
-    }
-
-    @PutMapping("/check-in")
-    @Operation(summary = "用户签到", description = "用户签到，更新其积分")
-    public ResponseEntity<Map<String, Object>> checkIn(@AuthenticationPrincipal Principal principal) {
-        Map<String, Object> response = new HashMap<>();
-
-        // 获取当前用户
-        User currentUser = userService.getCurrentUserFromPrincipal(principal);
-        if (currentUser == null) {
-            response.put("success", false);
-            response.put("message", "用户未登录");
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(response);
-        }
-        response.put("test", "test");
-
-        return ResponseEntity.ok().body(response);
     }
 }

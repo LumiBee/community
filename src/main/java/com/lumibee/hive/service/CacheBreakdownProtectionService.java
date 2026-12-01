@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -122,7 +123,11 @@ public class CacheBreakdownProtectionService {
     @SuppressWarnings("unchecked")
     private <T> T getFromSpringCache(String cacheName, String key) {
         try {
-            return (T) cacheManager.getCache(cacheName).get(key, Object.class);
+            Cache cache = cacheManager.getCache(cacheName);
+            if (cache == null) {
+                return null;
+            }
+            return (T) cache.get(key, Object.class);
         } catch (Exception e) {
             log.warn("从Spring Cache获取数据失败: cacheName={}, key={}", cacheName, key, e);
             return null;
@@ -134,7 +139,10 @@ public class CacheBreakdownProtectionService {
      */
     private <T> void putToSpringCache(String cacheName, String key, T data) {
         try {
-            cacheManager.getCache(cacheName).put(key, data);
+            Cache cache = cacheManager.getCache(cacheName);
+            if (cache != null) {
+                cache.put(key, data);
+            }
         } catch (Exception e) {
             log.warn("存入Spring Cache失败: cacheName={}, key={}", cacheName, key, e);
         }
@@ -189,7 +197,10 @@ public class CacheBreakdownProtectionService {
      */
     public void evictCache(String cacheName, String key) {
         try {
-            cacheManager.getCache(cacheName).evict(key);
+            Cache cache = cacheManager.getCache(cacheName);
+            if (cache != null) {
+                cache.evict(key);
+            }
             // 同时清除空结果缓存
             String nullKey = buildNullCacheKey(cacheName, key);
             redisTemplate.delete(nullKey);
@@ -204,7 +215,10 @@ public class CacheBreakdownProtectionService {
      */
     public void evictAllCache(String cacheName) {
         try {
-            cacheManager.getCache(cacheName).clear();
+            Cache cache = cacheManager.getCache(cacheName);
+            if (cache != null) {
+                cache.clear();
+            }
             log.debug("清除所有缓存成功: cacheName={}", cacheName);
         } catch (Exception e) {
             log.warn("清除所有缓存失败: cacheName={}", cacheName, e);

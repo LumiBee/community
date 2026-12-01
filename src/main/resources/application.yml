@@ -47,6 +47,8 @@ server:
           immutable: true
 
 spring:
+  config:
+    import: optional:file:.env[.properties],optional:file:hive/.env[.properties]
   profiles:
     active: dev  # 默认激活dev配置
   datasource:

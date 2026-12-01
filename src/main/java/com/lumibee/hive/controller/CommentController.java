@@ -3,6 +3,8 @@ package com.lumibee.hive.controller;
 import java.security.Principal;
 import java.util.List;
 
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -58,12 +60,15 @@ public class CommentController {
     })
     public ResponseEntity<Comments> addComment(
             @Parameter(description = "文章ID") @RequestParam int articleId,
-            @Parameter(description = "评论内容") @RequestParam String content,
+            @Parameter(description = "评论内容") @RequestParam @NotBlank @Size(max = 2000) String content,
             @Parameter(description = "父评论ID", required = false) @RequestParam(required = false) Long parentId,
             @AuthenticationPrincipal Principal principal) {
         User currentUser = userService.getCurrentUserFromPrincipal(principal);
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        if (content == null || content.trim().isEmpty() || content.length() > 2000) {
+            return ResponseEntity.badRequest().build();
         }
 
         Comments newComment = commentService.addComment(articleId, content, currentUser.getId(), parentId);

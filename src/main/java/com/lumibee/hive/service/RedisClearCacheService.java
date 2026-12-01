@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 import com.lumibee.hive.mapper.TagMapper;
 import com.lumibee.hive.model.Article;
 import com.lumibee.hive.model.Tag;
+import com.lumibee.hive.utils.RedisScanUtil;
 
 import lombok.extern.log4j.Log4j2;
 
@@ -226,8 +227,8 @@ public class RedisClearCacheService {
     public void clearAllCaches() {
         log.info("开始清除所有缓存");
         try {
-            // 方法1：清除所有hive::开头的缓存
-            Set<String> allHiveKeys = redisTemplate.keys("hive::*");
+            // 方法1：清除所有hive::开头的缓存（使用非阻塞 SCAN）
+            Set<String> allHiveKeys = RedisScanUtil.scanKeys(redisTemplate, "hive::*");
             if (allHiveKeys != null && !allHiveKeys.isEmpty()) {
                 log.info("发现 {} 个hive缓存键", allHiveKeys.size());
                 redisTemplate.unlink(allHiveKeys);
@@ -250,8 +251,8 @@ public class RedisClearCacheService {
     public void clearCachesByPattern(String pattern) {
         log.info("清除缓存数据, pattern={}", pattern);
         try {
-            // 使用RedisTemplate的keys方法，它会自动处理序列化
-            Set<String> keysToDelete = redisTemplate.keys(pattern);
+            // 使用非阻塞 SCAN 匹配模式键
+            Set<String> keysToDelete = RedisScanUtil.scanKeys(redisTemplate, pattern);
 
             if (keysToDelete != null && !keysToDelete.isEmpty()) {
                 log.info("发现了 {} 个缓存数据", keysToDelete.size());

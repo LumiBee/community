@@ -5,6 +5,7 @@ import java.util.List;
 
 import com.lumibee.hive.dto.DraftDTO;
 import lombok.extern.log4j.Log4j2;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -45,7 +46,7 @@ public class DraftController {
         @ApiResponse(responseCode = "401", description = "用户未认证")
     })
     public ResponseEntity<?> saveDraft(
-            @Parameter(description = "草稿数据") @RequestBody ArticlePublishRequestDTO requestDTO,
+            @Parameter(description = "草稿数据") @Valid @RequestBody ArticlePublishRequestDTO requestDTO,
             @AuthenticationPrincipal Principal principal) throws Exception {
         User user = userService.getCurrentUserFromPrincipal(principal);
         if (user == null) {

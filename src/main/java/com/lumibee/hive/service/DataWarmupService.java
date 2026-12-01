@@ -22,6 +22,7 @@ import com.lumibee.hive.mapper.ArticleMapper;
 import com.lumibee.hive.model.Article;
 import com.lumibee.hive.model.ArticleDocument;
 import com.lumibee.hive.model.User;
+import com.lumibee.hive.utils.RedisScanUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 
 import lombok.extern.log4j.Log4j2;
@@ -368,8 +369,8 @@ public class DataWarmupService {
             log.info("Redis 连接测试: {}", "test_value".equals(testValue) ? "成功" : "失败");
             redisTemplate.delete(testKey);
 
-            // 检查所有以 hive:: 开头的键
-            Set<String> keys = redisTemplate.keys("hive::*");
+            // 检查所有以 hive:: 开头的键（使用非阻塞 SCAN）
+            Set<String> keys = RedisScanUtil.scanKeys(redisTemplate, "hive::*");
             log.info("Redis 中所有以 hive:: 开头的键数量: {}", keys != null ? keys.size() : 0);
 
             if (keys != null && !keys.isEmpty()) {
@@ -382,7 +383,7 @@ public class DataWarmupService {
             }
 
             // 检查所有键（用于调试）
-            Set<String> allKeys = redisTemplate.keys("*");
+            Set<String> allKeys = RedisScanUtil.scanKeys(redisTemplate, "*");
             log.info("Redis 中所有键的数量: {}", allKeys != null ? allKeys.size() : 0);
             if (allKeys != null && !allKeys.isEmpty()) {
                 log.info("Redis 中的所有键（前10个）:");

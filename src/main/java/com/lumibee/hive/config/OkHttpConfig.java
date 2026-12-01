@@ -125,8 +125,8 @@ public class OkHttpConfig {
             Request request = chain.request();
             Response response = chain.proceed(request);
 
-            // 为特定接口添加缓存控制
-            if (request.url().encodedPath().contains("/api/")) {
+            // 仅对 GET 接口附加短时公共缓存控制
+            if ("GET".equalsIgnoreCase(request.method()) && request.url().encodedPath().contains("/api/")) {
                 return response.newBuilder()
                         .header("Cache-Control", "public, max-age=300") // 5分钟缓存
                         .build();

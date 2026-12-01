@@ -3,6 +3,7 @@ package com.lumibee.hive.controller;
 import java.io.IOException;
 import java.security.Principal;
 
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -54,7 +55,7 @@ public class PublishController {
     })
     public ResponseEntity<ArticleDetailsDTO> publishArticle(
             @Parameter(description = "当前用户") @AuthenticationPrincipal Principal principal,
-            @Parameter(description = "文章发布请求数据") @RequestBody ArticlePublishRequestDTO requestDTO) {
+            @Parameter(description = "文章发布请求数据") @Valid @RequestBody ArticlePublishRequestDTO requestDTO) {
 
         // 检查用户是否已认证
         if (principal == null) {
@@ -69,6 +70,10 @@ public class PublishController {
         }
 
         Long userId = user.getId();
+        if (requestDTO.getTitle() == null || requestDTO.getTitle().trim().isEmpty()
+                || requestDTO.getContent() == null || requestDTO.getContent().trim().isEmpty()) {
+            return ResponseEntity.badRequest().body(null);
+        }
         ArticleDetailsDTO newArticle = articleService.publishArticle(requestDTO, userId);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(newArticle);
@@ -84,7 +89,7 @@ public class PublishController {
     public ResponseEntity<ArticleDetailsDTO> editArticle(
             @Parameter(description = "文章ID") @PathVariable int articleId,
             @Parameter(description = "当前用户") @AuthenticationPrincipal Principal principal,
-            @Parameter(description = "文章编辑请求数据") @RequestBody ArticlePublishRequestDTO requestDTO) {
+            @Parameter(description = "文章编辑请求数据") @Valid @RequestBody ArticlePublishRequestDTO requestDTO) {
 
         // 检查用户是否已认证
         if (principal == null) {
@@ -98,6 +103,10 @@ public class PublishController {
         }
 
         Long userId = user.getId();
+        if (requestDTO.getTitle() == null || requestDTO.getTitle().trim().isEmpty()
+                || requestDTO.getContent() == null || requestDTO.getContent().trim().isEmpty()) {
+            return ResponseEntity.badRequest().body(null);
+        }
 
         ArticleDetailsDTO updatedArticle = articleService.updateArticle(articleId, requestDTO, userId);
 

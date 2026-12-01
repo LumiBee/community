@@ -13,6 +13,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * 基础代理类，提供通用的代理执行逻辑
@@ -21,6 +23,8 @@ import java.util.concurrent.CompletableFuture;
 @Data
 @Log4j2
 public abstract class BaseAgent {
+
+    private static final ExecutorService AGENT_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     // 核心属性
     private String name;
@@ -98,8 +102,8 @@ public abstract class BaseAgent {
                         emitter.send("\n---\n**第 " + stepNumber + " 步结果：**\n" + stepResult + "\n\n");
                     }
 
-                    // 检查是否超出步骤限制
-                    if (currentStep >= maxSteps) {
+                    // 检查是否因达到最大步数而未完成
+                    if (state != AgentState.FINISHED && currentStep >= maxSteps) {
                         this.state = AgentState.FINISHED;
                         emitter.send("执行结束：达到最大步骤限制 " + maxSteps);
                     }
@@ -123,7 +127,7 @@ public abstract class BaseAgent {
             } finally {
                 Thread.currentThread().setContextClassLoader(originalClassLoader);
             }
-        });
+        }, AGENT_EXECUTOR);
 
         emitter.onTimeout(() -> {
             this.state = AgentState.ERROR;

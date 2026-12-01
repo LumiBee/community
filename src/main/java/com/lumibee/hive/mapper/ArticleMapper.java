@@ -95,7 +95,7 @@ public interface ArticleMapper extends BaseMapper<Article> {
                         "u.name AS user_name, u.avatar_url " +
                         "FROM articles a " +
                         "LEFT JOIN user u ON a.user_id = u.id " +
-                        "WHERE a.title = #{title} AND a.status = 'published' ")
+                        "WHERE a.title = #{title} AND a.status = 'published' AND a.deleted = 0 ")
         @Results({
                         @Result(property = "articleId", column = "article_id"),
                         @Result(property = "title", column = "title"),

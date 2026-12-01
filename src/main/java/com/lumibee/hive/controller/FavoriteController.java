@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -199,10 +200,18 @@ public class FavoriteController {
         @ApiResponse(responseCode = "200", description = "获取成功"),
         @ApiResponse(responseCode = "404", description = "收藏夹不存在")
     })
-    public ResponseEntity<FavoriteDetailsDTO> getFavoriteDetails(@PathVariable("favoriteId") Long favoriteId) {
+    public ResponseEntity<FavoriteDetailsDTO> getFavoriteDetails(
+            @PathVariable("favoriteId") Long favoriteId,
+            @AuthenticationPrincipal Principal principal) {
         FavoriteDetailsDTO favoriteDetails = favoriteService.selectFavoritesById(favoriteId);
         if (favoriteDetails == null) {
             return ResponseEntity.notFound().build();
+        }
+        if (!favoriteDetails.isPublic()) {
+            User currentUser = userService.getCurrentUserFromPrincipal(principal);
+            if (currentUser == null || !currentUser.getId().equals(favoriteDetails.getUserId())) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+            }
         }
         return ResponseEntity.ok(favoriteDetails);
     }

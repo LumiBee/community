@@ -108,19 +108,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
      * 从请求头中获取JWT令牌
      */
     private String getJwtFromRequest(HttpServletRequest request) {
-        // 从请求头中获取JWT令牌
         String bearerToken = request.getHeader("Authorization");
         if (StringUtils.hasText(bearerToken) && bearerToken.startsWith("Bearer ")) {
             return bearerToken.substring(7);
         }
-        
-        // 如果请求头中没有，尝试从请求参数中获取
-        String paramToken = request.getParameter("token");
-        if (StringUtils.hasText(paramToken)) {
-            return paramToken;
-        }
-        
-        // 如果请求参数中没有，尝试从cookie中获取
+
         if (request.getCookies() != null) {
             for (jakarta.servlet.http.Cookie cookie : request.getCookies()) {
                 if ("jwt_token".equals(cookie.getName())) {
@@ -128,13 +120,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 }
             }
         }
-        
-        // 记录所有请求头，用于调试
-        java.util.Enumeration<String> headerNames = request.getHeaderNames();
-        while (headerNames.hasMoreElements()) {
-            String headerName = headerNames.nextElement();
-        }
-        
+
         return null;
     }
     

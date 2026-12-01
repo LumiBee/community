@@ -6,10 +6,10 @@ import java.util.HashMap;
 import java.util.Map;
 
 import com.lumibee.hive.dto.UserDTO;
+import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.web.bind.annotation.CrossOrigin;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,6 +31,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
+@Log4j2
 @Tag(name = "个人中心管理", description = "个人中心相关的 API 接口")
 public class ProfileController {
 
@@ -81,8 +82,9 @@ public class ProfileController {
 
             return ResponseEntity.ok(response);
         } catch (IOException e) {
+            log.error("更新用户封面失败: userId={}", currentUser.getId(), e);
             response.put("success", false);
-            response.put("message", e.getMessage());
+            response.put("message", "背景图片更新失败，请稍后重试");
             return ResponseEntity.status(500).body(response);
         }
     }
@@ -128,7 +130,7 @@ public class ProfileController {
                     keyword);
 
             Map<String, Object> response = new HashMap<>();
-            response.put("user", user);
+            response.put("user", UserDTO.fromUser(user));
             response.put("articleCount", articleCount);
             response.put("followersCount", fans);
             response.put("followingsCount", followings);
@@ -139,12 +141,11 @@ public class ProfileController {
 
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            System.err.println("获取用户资料出错: " + e.getMessage());
-            e.printStackTrace();
+            log.error("获取用户资料出错: name={}", name, e);
 
             Map<String, Object> errorResponse = new HashMap<>();
             errorResponse.put("error", "获取用户资料失败");
-            errorResponse.put("message", e.getMessage());
+            errorResponse.put("message", "获取用户资料失败，请稍后重试");
             return ResponseEntity.status(500).body(errorResponse);
         }
     }
@@ -179,7 +180,7 @@ public class ProfileController {
             Page<UserDTO> fans = userService.findFans(user.getId(), pageNum, pageSize);
             HashMap<String, Object> response = new HashMap<>();
 
-            response.put("user", user);
+            response.put("user", UserDTO.fromUser(user));
             response.put("followers", fans.getRecords());
             response.put("total", fans.getTotal());
             response.put("pages", fans.getPages());
@@ -188,12 +189,11 @@ public class ProfileController {
 
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            System.err.println("获取用户资料出错: " + e.getMessage());
-            e.printStackTrace();
+            log.error("获取用户粉丝列表出错: name={}", name, e);
 
             Map<String, Object> errorResponse = new HashMap<>();
             errorResponse.put("error", "获取用户资料失败");
-            errorResponse.put("message", e.getMessage());
+            errorResponse.put("message", "获取用户资料失败，请稍后重试");
             return ResponseEntity.status(500).body(errorResponse);
         }
     }
@@ -228,7 +228,7 @@ public class ProfileController {
             Page<UserDTO> following = userService.findFollowing(user.getId(), pageNum, pageSize);
             HashMap<String, Object> response = new HashMap<>();
 
-            response.put("user", user);
+            response.put("user", UserDTO.fromUser(user));
             response.put("followings", following.getRecords());
             response.put("total", following.getTotal());
             response.put("pages", following.getPages());
@@ -237,12 +237,11 @@ public class ProfileController {
 
             return ResponseEntity.ok(response);
         } catch (Exception e) {
-            System.err.println("获取用户资料出错: " + e.getMessage());
-            e.printStackTrace();
+            log.error("获取用户关注列表出错: name={}", name, e);
 
             Map<String, Object> errorResponse = new HashMap<>();
             errorResponse.put("error", "获取用户资料失败");
-            errorResponse.put("message", e.getMessage());
+            errorResponse.put("message", "获取用户资料失败，请稍后重试");
             return ResponseEntity.status(500).body(errorResponse);
         }
     }

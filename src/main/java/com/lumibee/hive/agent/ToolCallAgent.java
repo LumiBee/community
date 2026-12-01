@@ -103,7 +103,7 @@ public class ToolCallAgent extends ReActAgent{
 
     @Override
     public String act() {
-        if (!toolCallChatResponse.hasToolCalls()) {
+        if (toolCallChatResponse == null || !toolCallChatResponse.hasToolCalls()) {
             return "没有工具调用，无法执行行动";
         }
 

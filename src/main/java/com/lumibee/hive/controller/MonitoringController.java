@@ -15,12 +15,14 @@ import org.springframework.web.bind.annotation.RestController;
 import com.lumibee.hive.service.DataWarmupService;
 import com.lumibee.hive.service.RedisClearCacheService;
 import com.lumibee.hive.service.RedisMonitoringService;
+import lombok.extern.log4j.Log4j2;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
-@RequestMapping("/api/monitoring")
+@RequestMapping("/monitoring")
+@Log4j2
 @Tag(name = "监控管理", description = "系统监控相关的 API 接口")
 public class MonitoringController {
 
@@ -80,8 +82,9 @@ public class MonitoringController {
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.ok(result);
         } catch (Exception e) {
+            log.error("清除所有缓存失败", e);
             result.put("success", false);
-            result.put("message", "清除缓存失败: " + e.getMessage());
+            result.put("message", "清除缓存失败，请稍后重试");
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.internalServerError().body(result);
         }
@@ -98,8 +101,9 @@ public class MonitoringController {
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.ok(result);
         } catch (Exception e) {
+            log.error("清除首页缓存失败", e);
             result.put("success", false);
-            result.put("message", "清除首页缓存失败: " + e.getMessage());
+            result.put("message", "清除首页缓存失败，请稍后重试");
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.internalServerError().body(result);
         }
@@ -116,8 +120,9 @@ public class MonitoringController {
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.ok(result);
         } catch (Exception e) {
+            log.error("清除缓存并预热失败", e);
             result.put("success", false);
-            result.put("message", "清除缓存并预热失败: " + e.getMessage());
+            result.put("message", "清除缓存并预热失败，请稍后重试");
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.internalServerError().body(result);
         }

@@ -13,6 +13,7 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
 import com.lumibee.hive.config.CacheMonitoringConfig;
+import com.lumibee.hive.utils.RedisScanUtil;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Timer;
@@ -97,8 +98,7 @@ public class RedisMonitoringService {
     private Map<String, Object> getCapacityInfo() {
         Map<String, Object> capacity = new HashMap<>();
         
-        try {
-            RedisConnection connection = redisTemplate.getConnectionFactory().getConnection();
+        try (RedisConnection connection = redisTemplate.getConnectionFactory().getConnection()) {
             Properties info = connection.info("memory");
             
             long usedMemory = Long.parseLong(info.getProperty("used_memory", "0"));
@@ -108,8 +108,8 @@ public class RedisMonitoringService {
             capacity.put("maxMemory", maxMemory);
             capacity.put("memoryUsagePercent", maxMemory > 0 ? (double) usedMemory / maxMemory * 100 : 0);
             
-            // 获取键数量
-            Set<String> keys = redisTemplate.keys("hive::*");
+            // 获取键数量（使用非阻塞 SCAN）
+            Set<String> keys = RedisScanUtil.scanKeys(redisTemplate, "hive::*");
             capacity.put("keyCount", keys != null ? keys.size() : 0);
             
         } catch (Exception e) {
