@@ -257,6 +257,17 @@ springdoc:
   default-produces-media-type: application/json
   default-consumes-media-type: application/json
 
+# RAG 重排配置（auto：优先硅基流动 Qwen3-Reranker-8B，失败或未配 Key 时回退百炼 qwen3.7-text-rerank）
+rag:
+  rerank:
+    enabled: ${RAG_RERANK_ENABLED:true}
+    provider: ${RAG_RERANK_PROVIDER:auto}
+    model: ${RAG_RERANK_MODEL:qwen3.7-text-rerank}
+    min-score: ${RAG_RERANK_MIN_SCORE:0.13}
+    siliconflow:
+      api-key: ${SILICONFLOW_API_KEY:}
+      model: ${RAG_RERANK_SILICONFLOW_MODEL:Qwen/Qwen3-Reranker-8B}
+
 # JWT 配置（仅用于开发/默认值，生产请通过环境变量覆盖）
 jwt:
   secret: ${JWT_SECRET:change_this_dev_secret_key_please_change_to_strong_random}
