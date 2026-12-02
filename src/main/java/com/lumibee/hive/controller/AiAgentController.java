@@ -2,6 +2,7 @@ package com.lumibee.hive.controller;
 
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.tool.ToolCallback;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,8 +30,8 @@ public class AiAgentController {
     @Resource
     private ToolCallback[] allTools;
 
-    @Resource
-    private ChatModel dashscopeChatModel;
+    @Autowired
+    private ChatModel chatModel;
 
     @GetMapping("/java_guider/chat/sync")
     @Operation(summary = "Java指导同步对话", description = "与Java指导AI进行同步对话")
@@ -61,7 +62,7 @@ public class AiAgentController {
     })
     public SseEmitter doChatWithManus(
             @Parameter(description = "对话消息") String message) {
-        BeeManus beeManus = new BeeManus(allTools, dashscopeChatModel);
+        BeeManus beeManus = new BeeManus(allTools, chatModel);
         return beeManus.runStream(message);
     }
 }

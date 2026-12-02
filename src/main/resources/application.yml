@@ -98,11 +98,17 @@ spring:
         max-age: 1800  # cookie最大存活时间30分钟
         same-site: lax
   ai:
-    dashscope:
+    model:
+      chat: openai
+      embedding: dashscope
+    openai:
+      base-url: https://dashscope.aliyuncs.com/compatible-mode
       api-key: ${DASHSCOPE_API_KEY:}
       chat:
         options:
           model: ${DASHSCOPE_CHAT_MODEL:qwen4-max}
+    dashscope:
+      api-key: ${DASHSCOPE_API_KEY:}
       embedding:
         options:
           model: ${DASHSCOPE_EMBEDDING_MODEL:qwen3.7-text-embedding}
