@@ -116,7 +116,7 @@ public class OkHttpConfig {
         }
     }
 
-    // 缓存控制拦截器
+    // 缓存控制拦截器：尊重上游响应头，避免为动态 API 响应强加公共缓存
     public class CacheControlInterceptor implements Interceptor {
 
         @NotNull
@@ -125,10 +125,10 @@ public class OkHttpConfig {
             Request request = chain.request();
             Response response = chain.proceed(request);
 
-            // 仅对 GET 接口附加短时公共缓存控制
-            if ("GET".equalsIgnoreCase(request.method()) && request.url().encodedPath().contains("/api/")) {
+            String upstreamCache = response.header("Cache-Control");
+            if (upstreamCache == null || upstreamCache.isBlank()) {
                 return response.newBuilder()
-                        .header("Cache-Control", "public, max-age=300") // 5分钟缓存
+                        .header("Cache-Control", "no-store")
                         .build();
             }
 

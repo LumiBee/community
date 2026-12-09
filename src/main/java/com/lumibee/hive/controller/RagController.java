@@ -5,9 +5,12 @@ import com.lumibee.hive.dto.KnowledgeDocumentDTO;
 import com.lumibee.hive.model.User;
 import com.lumibee.hive.service.KnowledgeBaseService;
 import com.lumibee.hive.service.RagChatService;
+import com.lumibee.hive.service.RagConversationService;
 import com.lumibee.hive.service.RagEvaluationService;
 import com.lumibee.hive.service.UserService;
 import lombok.extern.log4j.Log4j2;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -29,17 +32,26 @@ import java.nio.charset.StandardCharsets;
 import java.security.Principal;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import reactor.core.Disposable;
 
 @RestController
 @RequestMapping("/ai/rag")
 @Log4j2
 public class RagController {
 
+    private static final ExecutorService STREAM_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+
     private final KnowledgeBaseService knowledgeBaseService;
     private final RagChatService ragChatService;
     private final RagEvaluationService ragEvaluationService;
     private final UserService userService;
     private final ObjectMapper objectMapper;
+    private final ObjectProvider<RagConversationService> ragConversationServiceProvider;
 
     public RagController(
             KnowledgeBaseService knowledgeBaseService,
@@ -47,11 +59,23 @@ public class RagController {
             RagEvaluationService ragEvaluationService,
             UserService userService,
             ObjectMapper objectMapper) {
+        this(knowledgeBaseService, ragChatService, ragEvaluationService, userService, objectMapper, null);
+    }
+
+    @Autowired
+    public RagController(
+            KnowledgeBaseService knowledgeBaseService,
+            RagChatService ragChatService,
+            RagEvaluationService ragEvaluationService,
+            UserService userService,
+            ObjectMapper objectMapper,
+            ObjectProvider<RagConversationService> ragConversationServiceProvider) {
         this.knowledgeBaseService = knowledgeBaseService;
         this.ragChatService = ragChatService;
         this.ragEvaluationService = ragEvaluationService;
         this.userService = userService;
         this.objectMapper = objectMapper;
+        this.ragConversationServiceProvider = ragConversationServiceProvider;
     }
 
     /**
@@ -167,8 +191,7 @@ public class RagController {
 
     /**
      * 知识库流式问答接口 (SSE)
-     * 支持 mode=advanced（默认：查询重写 + 双路向量 + ES BM25 + RRF）、hybrid（双路 RRF 无重写）、naive（单路向量）或 bm25（纯 BM25）。
-     * 事件流依次输出：event: meta -> event: citations -> 默认 data 文本流。
+     * 采用虚拟线程异步执行检索与重排，不阻塞 Servlet 工作线程，并将流生命周期与客户端断开事件绑定及时回收资源。
      */
     @GetMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamChat(
@@ -178,14 +201,46 @@ public class RagController {
             @RequestParam(value = "conversationId", required = false) String conversationId,
             @AuthenticationPrincipal Principal principal) {
 
-        SseEmitter emitter = new SseEmitter(300000L);
+        SseEmitter emitter = new SseEmitter(300_000L);
         User currentUser = userService.getCurrentUserFromPrincipal(principal);
         Long userId = currentUser != null ? currentUser.getId() : null;
 
-        RagChatService.RagStreamSession session = ragChatService.createRagStreamSession(
-                question, userId, fileName, mode, conversationId);
+        AtomicBoolean terminated = new AtomicBoolean(false);
+        AtomicReference<Disposable> subscriptionRef = new AtomicReference<>();
+        AtomicReference<CompletableFuture<Void>> futureRef = new AtomicReference<>();
 
-        try {
+        Runnable cleanup = () -> {
+            terminated.set(true);
+            Disposable sub = subscriptionRef.getAndSet(null);
+            if (sub != null && !sub.isDisposed()) {
+                sub.dispose();
+            }
+            CompletableFuture<Void> future = futureRef.getAndSet(null);
+            if (future != null && !future.isDone()) {
+                future.cancel(true);
+            }
+        };
+
+        emitter.onCompletion(cleanup);
+        emitter.onTimeout(() -> {
+            cleanup.run();
+            safeComplete(emitter);
+        });
+        emitter.onError(ex -> cleanup.run());
+
+        CompletableFuture<Void> task = CompletableFuture.runAsync(() -> {
+            if (terminated.get()) {
+                return;
+            }
+            safeSendEvent(emitter, "status", Map.of("stage", "retrieving", "message", "正在检索知识库并重排上下文..."), terminated, cleanup);
+
+            RagChatService.RagStreamSession session = ragChatService.createRagStreamSession(
+                    question, userId, fileName, mode, conversationId);
+
+            if (terminated.get()) {
+                return;
+            }
+
             Map<String, Object> metaPayload = Map.of(
                     "mode", session.getMode(),
                     "rewrittenQuery", session.getRewrittenQuery() != null ? session.getRewrittenQuery() : question,
@@ -194,32 +249,166 @@ public class RagController {
                     "bm25Candidates", session.getBm25CandidateCount(),
                     "rerankApplied", session.isRerankApplied(),
                     "latencyMs", session.getRetrievalLatencyMs());
-            emitter.send(SseEmitter.event()
-                    .name("meta")
-                    .data(objectMapper.writeValueAsString(metaPayload)));
+            if (!safeSendEvent(emitter, "meta", metaPayload, terminated, cleanup)) {
+                return;
+            }
 
             if (session.getCitations() != null && !session.getCitations().isEmpty()) {
-                emitter.send(SseEmitter.event()
-                        .name("citations")
-                        .data(objectMapper.writeValueAsString(session.getCitations())));
+                if (!safeSendEvent(emitter, "citations", session.getCitations(), terminated, cleanup)) {
+                    return;
+                }
             }
-        } catch (Exception e) {
-            log.warn("发送 RAG 元数据/引用事件失败: {}", e.getMessage());
-        }
 
-        session.getAnswerStream()
-                .subscribe(
-                        content -> {
-                            try {
-                                emitter.send(content);
-                            } catch (Exception e) {
-                                emitter.completeWithError(e);
-                            }
-                        },
-                        emitter::completeWithError,
-                        emitter::complete);
+            if (terminated.get()) {
+                return;
+            }
+
+            Disposable disposable = session.getAnswerStream()
+                    .subscribe(
+                            content -> {
+                                if (terminated.get()) {
+                                    return;
+                                }
+                                try {
+                                    emitter.send(content);
+                                } catch (Exception e) {
+                                    log.debug("客户端已断开 RAG SSE 连接，终止模型流: {}", e.getMessage());
+                                    cleanup.run();
+                                    safeComplete(emitter);
+                                }
+                            },
+                            err -> {
+                                if (terminated.compareAndSet(false, true)) {
+                                    try {
+                                        emitter.completeWithError(err);
+                                    } catch (Exception ignored) {
+                                        // emitter already completed
+                                    }
+                                }
+                                cleanup.run();
+                            },
+                            () -> {
+                                if (terminated.compareAndSet(false, true)) {
+                                    safeComplete(emitter);
+                                }
+                                cleanup.run();
+                            });
+
+            subscriptionRef.set(disposable);
+            if (terminated.get() && !disposable.isDisposed()) {
+                disposable.dispose();
+            }
+        }, STREAM_EXECUTOR);
+
+        futureRef.set(task);
+        task.whenComplete((ignored, ex) -> {
+            if (ex != null && !(ex instanceof java.util.concurrent.CancellationException)) {
+                log.error("RAG SSE 异步处理异常", ex);
+                if (terminated.compareAndSet(false, true)) {
+                    try {
+                        emitter.completeWithError(ex);
+                    } catch (Exception ignored2) {
+                        // ignore
+                    }
+                }
+                cleanup.run();
+            }
+        });
 
         return emitter;
+    }
+
+    /**
+     * 获取当前用户的 RAG 历史会话列表
+     */
+    @GetMapping("/conversations")
+    public ResponseEntity<?> listConversations(
+            @RequestParam(value = "assistantType", defaultValue = "rag") String assistantType,
+            @RequestParam(value = "limit", defaultValue = "20") int limit,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        RagConversationService convService = ragConversationServiceProvider != null
+                ? ragConversationServiceProvider.getIfAvailable()
+                : null;
+        if (convService == null) {
+            return ResponseEntity.ok(List.of());
+        }
+        int safeLimit = Math.max(1, Math.min(50, limit));
+        return ResponseEntity.ok(convService.listUserConversations(currentUser.getId(), assistantType, safeLimit));
+    }
+
+    /**
+     * 获取指定 RAG 会话的历史消息明细（含引用溯源）
+     */
+    @GetMapping("/conversations/{conversationId}/messages")
+    public ResponseEntity<?> getConversationMessages(
+            @PathVariable String conversationId,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        RagConversationService convService = ragConversationServiceProvider != null
+                ? ragConversationServiceProvider.getIfAvailable()
+                : null;
+        if (convService == null) {
+            return ResponseEntity.ok(List.of());
+        }
+        return ResponseEntity.ok(convService.getConversationMessages(currentUser.getId(), conversationId));
+    }
+
+    /**
+     * 删除指定 RAG 历史会话
+     */
+    @DeleteMapping("/conversations/{conversationId}")
+    public ResponseEntity<?> deleteConversation(
+            @PathVariable String conversationId,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        RagConversationService convService = ragConversationServiceProvider != null
+                ? ragConversationServiceProvider.getIfAvailable()
+                : null;
+        if (convService == null) {
+            return ResponseEntity.ok(Map.of("deleted", false));
+        }
+        boolean deleted = convService.deleteConversation(currentUser.getId(), conversationId);
+        return ResponseEntity.ok(Map.of("deleted", deleted));
+    }
+
+    private boolean safeSendEvent(
+            SseEmitter emitter,
+            String eventName,
+            Object payload,
+            AtomicBoolean terminated,
+            Runnable cleanup) {
+        if (terminated.get()) {
+            return false;
+        }
+        try {
+            emitter.send(SseEmitter.event()
+                    .name(eventName)
+                    .data(objectMapper.writeValueAsString(payload)));
+            return true;
+        } catch (Exception e) {
+            log.debug("发送 SSE {} 事件失败（客户端可能已断开）: {}", eventName, e.getMessage());
+            cleanup.run();
+            safeComplete(emitter);
+            return false;
+        }
+    }
+
+    private void safeComplete(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (Exception ignored) {
+            // already completed
+        }
     }
 
     /**

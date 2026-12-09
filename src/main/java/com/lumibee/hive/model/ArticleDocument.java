@@ -42,6 +42,6 @@ public class ArticleDocument {
     @Field(type = FieldType.Text)
     private String backgroundUrl;
 
-    @Field(type = FieldType.Integer)
+    @Field(type = FieldType.Long)
     private Long userId;
 }

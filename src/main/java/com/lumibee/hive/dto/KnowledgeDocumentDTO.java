@@ -18,6 +18,8 @@ public class KnowledgeDocumentDTO {
     private Integer articleId;
     private Integer chunkCount;
     private Long fileSize;
+    private String embeddingModel;
+    private String splitterVersion;
     private LocalDateTime gmtCreate;
     private LocalDateTime gmtModified;
 }

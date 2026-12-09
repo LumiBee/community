@@ -4,6 +4,7 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -23,14 +24,25 @@ public class VectorIndexInitializer implements ApplicationRunner {
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final String vectorIndexName;
+    private final String activeEmbeddingModel;
     private final AtomicBoolean ikConfigured = new AtomicBoolean(false);
 
     public VectorIndexInitializer(
             ObjectProvider<VectorStore> vectorStoreProvider,
-            @Value("${spring.ai.vectorstore.elasticsearch.index-name:hivelumi_knowledge}")
             String vectorIndexName) {
+        this(vectorStoreProvider, vectorIndexName, "qwen3.7-text-embedding");
+    }
+
+    @Autowired
+    public VectorIndexInitializer(
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            @Value("${spring.ai.vectorstore.elasticsearch.index-name:hivelumi_knowledge}")
+            String vectorIndexName,
+            @Value("${spring.ai.dashscope.embedding.options.model:qwen3.7-text-embedding}")
+            String activeEmbeddingModel) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.vectorIndexName = vectorIndexName;
+        this.activeEmbeddingModel = activeEmbeddingModel;
     }
 
     @Override
@@ -72,26 +84,51 @@ public class VectorIndexInitializer implements ApplicationRunner {
                 var props = mappingResp.get(vectorIndexName) != null
                         ? mappingResp.get(vectorIndexName).mappings().properties()
                         : null;
+                boolean hasIkSubfield = false;
                 if (props != null && props.containsKey("content")) {
                     var contentProp = props.get("content");
                     if (contentProp.isText() && contentProp.text().fields().containsKey("ik")) {
-                        ikConfigured.set(true);
-                        return;
+                        hasIkSubfield = true;
                     }
                 }
 
-                client.indices().putMapping(p -> p
-                        .index(vectorIndexName)
-                        .properties("content", prop -> prop.text(t -> t
-                                .fields("keyword", f -> f.keyword(k -> k.ignoreAbove(256)))
-                                .fields("ik", f -> f.text(ik -> ik
-                                        .analyzer("ik_max_word")
-                                        .searchAnalyzer("ik_smart"))))));
+                if (!hasIkSubfield) {
+                    client.indices().putMapping(p -> p
+                            .index(vectorIndexName)
+                            .properties("content", prop -> prop.text(t -> t
+                                    .fields("keyword", f -> f.keyword(k -> k.ignoreAbove(256)))
+                                    .fields("ik", f -> f.text(ik -> ik
+                                            .analyzer("ik_max_word")
+                                            .searchAnalyzer("ik_smart"))))));
+                    log.info("已为向量索引 {} 注册 content.ik 中文分词子字段", vectorIndexName);
+                }
+
                 ikConfigured.set(true);
-                log.info("已为向量索引 {} 注册 content.ik 中文分词子字段", vectorIndexName);
+                checkEmbeddingModelConsistency(client);
             } catch (Exception e) {
                 log.debug("跳过向量索引 IK 子字段检查: {}", e.getMessage());
             }
         });
+    }
+
+    private void checkEmbeddingModelConsistency(ElasticsearchClient client) {
+        if (activeEmbeddingModel == null || activeEmbeddingModel.isBlank()) {
+            return;
+        }
+        try {
+            var countResp = client.count(c -> c
+                    .index(vectorIndexName)
+                    .query(q -> q.bool(b -> b
+                            .must(m -> m.exists(e -> e.field("metadata.embedding_model")))
+                            .mustNot(mn -> mn.term(t -> t
+                                    .field("metadata.embedding_model.keyword")
+                                    .value(activeEmbeddingModel))))));
+            if (countResp.count() > 0) {
+                log.warn("检测到向量索引 {} 中存在 {} 条非当前 Embedding 模型 ({}) 生成的切片，建议触发全量重索引以保障向量空间一致性",
+                        vectorIndexName, countResp.count(), activeEmbeddingModel);
+            }
+        } catch (Exception e) {
+            log.debug("跳过 Embedding 模型一致性检查: {}", e.getMessage());
+        }
     }
 }

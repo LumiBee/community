@@ -849,6 +849,9 @@ public class ArticleServiceImpl implements ArticleService {
         } catch (Exception e) {
             log.warn("Elasticsearch 删除文章索引失败（ES 可能未启动），已忽略: articleId={}, error={}", articleId, e.getMessage());
         }
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(new ArticleKnowledgeSyncListener.ArticleDeleteEvent(userId, articleId));
+        }
 
         // 更新 Redis 计数器
         try {

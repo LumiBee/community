@@ -34,6 +34,10 @@ public class KnowledgeDocument {
 
     private Long fileSize;
 
+    private String embeddingModel;
+
+    private String splitterVersion;
+
     private LocalDateTime gmtCreate;
 
     private LocalDateTime gmtModified;

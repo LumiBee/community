@@ -15,6 +15,7 @@ import org.springframework.ai.chat.prompt.SystemPromptTemplate;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -36,11 +37,12 @@ public class RagChatService {
     private final ChatClient chatClient;
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final HybridRagRetriever hybridRagRetriever;
+    private final ObjectProvider<RagConversationService> conversationServiceProvider;
 
-    private final Map<String, Deque<ChatTurn>> conversationStore = Collections.synchronizedMap(
+    private final Map<String, Deque<RagConversationService.ChatTurn>> fallbackStore = Collections.synchronizedMap(
             new LinkedHashMap<>(64, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Deque<ChatTurn>> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, Deque<RagConversationService.ChatTurn>> eldest) {
                     return size() > MAX_SESSIONS;
                 }
             });
@@ -60,9 +62,19 @@ public class RagChatService {
             ChatClient.Builder chatClientBuilder,
             ObjectProvider<VectorStore> vectorStoreProvider,
             HybridRagRetriever hybridRagRetriever) {
+        this(chatClientBuilder, vectorStoreProvider, hybridRagRetriever, null);
+    }
+
+    @Autowired
+    public RagChatService(
+            ChatClient.Builder chatClientBuilder,
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            HybridRagRetriever hybridRagRetriever,
+            ObjectProvider<RagConversationService> conversationServiceProvider) {
         this.chatClient = chatClientBuilder.build();
         this.vectorStoreProvider = vectorStoreProvider;
         this.hybridRagRetriever = hybridRagRetriever;
+        this.conversationServiceProvider = conversationServiceProvider;
     }
 
     @Data
@@ -78,9 +90,6 @@ public class RagChatService {
         private long retrievalLatencyMs;
         private List<RagCitationDTO> citations;
         private Flux<String> answerStream;
-    }
-
-    private record ChatTurn(String userQuestion, String assistantAnswer) {
     }
 
     public Flux<String> streamAskWithKnowledgeBase(String question, String fileName) {
@@ -118,9 +127,9 @@ public class RagChatService {
         }
 
         String sessionKey = buildSessionKey(userId, conversationId);
-        List<ChatTurn> recentTurns = snapshotTurns(sessionKey);
+        List<RagConversationService.ChatTurn> recentTurns = snapshotTurns(sessionKey);
         List<String> historyStrings = recentTurns.stream()
-                .map(t -> "用户: " + t.userQuestion() + "\n助手: " + summarizeTurnAnswer(t.assistantAnswer()))
+                .map(t -> "用户: " + t.getUserQuestion() + "\n助手: " + summarizeTurnAnswer(t.getAssistantAnswer()))
                 .toList();
 
         HybridRagRetriever.RetrievalResult retrieval;
@@ -168,9 +177,9 @@ public class RagChatService {
 
         List<Message> promptMessages = new ArrayList<>();
         promptMessages.add(new SystemPromptTemplate(SYSTEM_PROMPT).createMessage(Map.of("context", contextStr)));
-        for (ChatTurn turn : recentTurns) {
-            promptMessages.add(new UserMessage(turn.userQuestion()));
-            promptMessages.add(new AssistantMessage(summarizeTurnAnswer(turn.assistantAnswer())));
+        for (RagConversationService.ChatTurn turn : recentTurns) {
+            promptMessages.add(new UserMessage(turn.getUserQuestion()));
+            promptMessages.add(new AssistantMessage(summarizeTurnAnswer(turn.getAssistantAnswer())));
         }
         promptMessages.add(new UserMessage(question));
 
@@ -179,7 +188,8 @@ public class RagChatService {
                 .doOnNext(answerBuffer::append)
                 .doOnComplete(() -> {
                     if (sessionKey != null && !answerBuffer.isEmpty()) {
-                        appendTurn(sessionKey, question, answerBuffer.toString());
+                        appendTurn(userId, conversationId, question, answerBuffer.toString(),
+                                retrieval.getRewrittenQuery(), citations);
                     }
                 });
 
@@ -217,20 +227,43 @@ public class RagChatService {
         return (userId != null ? userId : "anon") + ":" + conversationId.trim();
     }
 
-    private List<ChatTurn> snapshotTurns(String sessionKey) {
+    private List<RagConversationService.ChatTurn> snapshotTurns(String sessionKey) {
         if (sessionKey == null) {
             return List.of();
         }
-        synchronized (conversationStore) {
-            Deque<ChatTurn> deque = conversationStore.get(sessionKey);
+        RagConversationService convService = conversationServiceProvider != null
+                ? conversationServiceProvider.getIfAvailable()
+                : null;
+        if (convService != null) {
+            return convService.getRecentTurns(sessionKey, MAX_TURNS_PER_SESSION);
+        }
+        synchronized (fallbackStore) {
+            Deque<RagConversationService.ChatTurn> deque = fallbackStore.get(sessionKey);
             return deque == null ? List.of() : new ArrayList<>(deque);
         }
     }
 
-    private void appendTurn(String sessionKey, String question, String answer) {
-        synchronized (conversationStore) {
-            Deque<ChatTurn> deque = conversationStore.computeIfAbsent(sessionKey, k -> new ArrayDeque<>());
-            deque.addLast(new ChatTurn(question, answer));
+    private void appendTurn(
+            Long userId,
+            String conversationId,
+            String question,
+            String answer,
+            String rewrittenQuery,
+            List<RagCitationDTO> citations) {
+        RagConversationService convService = conversationServiceProvider != null
+                ? conversationServiceProvider.getIfAvailable()
+                : null;
+        if (convService != null) {
+            convService.appendTurn(userId, conversationId, "rag", question, answer, rewrittenQuery, citations);
+            return;
+        }
+        String sessionKey = buildSessionKey(userId, conversationId);
+        if (sessionKey == null) {
+            return;
+        }
+        synchronized (fallbackStore) {
+            Deque<RagConversationService.ChatTurn> deque = fallbackStore.computeIfAbsent(sessionKey, k -> new ArrayDeque<>());
+            deque.addLast(new RagConversationService.ChatTurn(question, answer));
             while (deque.size() > MAX_TURNS_PER_SESSION) {
                 deque.removeFirst();
             }

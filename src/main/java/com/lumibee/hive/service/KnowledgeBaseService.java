@@ -17,6 +17,8 @@ import org.springframework.ai.reader.pdf.config.PdfDocumentReaderConfig;
 import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -45,6 +47,9 @@ public class KnowledgeBaseService {
 
     private static final int VECTOR_BATCH_SIZE = 10;
     private static final int MAX_DOCX_XML_BYTES = 10 * 1024 * 1024; // 10MB 防 Zip Bomb
+    private static final String DEFAULT_EMBEDDING_MODEL = "qwen3.7-text-embedding";
+    private static final String SPLITTER_PDF = "v1-pdf-token";
+    private static final String SPLITTER_MARKDOWN = "v1-markdown-section";
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final ObjectProvider<VectorIndexInitializer> vectorIndexInitializerProvider;
@@ -52,6 +57,7 @@ public class KnowledgeBaseService {
     private final ArticleMapper articleMapper;
     private final MarkdownSectionSplitter markdownSectionSplitter;
     private final ObjectMapper objectMapper;
+    private final String embeddingModel;
 
     public KnowledgeBaseService(
             ObjectProvider<VectorStore> vectorStoreProvider,
@@ -60,12 +66,29 @@ public class KnowledgeBaseService {
             ArticleMapper articleMapper,
             MarkdownSectionSplitter markdownSectionSplitter,
             ObjectMapper objectMapper) {
+        this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
+                articleMapper, markdownSectionSplitter, objectMapper, DEFAULT_EMBEDDING_MODEL);
+    }
+
+    @Autowired
+    public KnowledgeBaseService(
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            ObjectProvider<VectorIndexInitializer> vectorIndexInitializerProvider,
+            KnowledgeDocumentMapper knowledgeDocumentMapper,
+            ArticleMapper articleMapper,
+            MarkdownSectionSplitter markdownSectionSplitter,
+            ObjectMapper objectMapper,
+            @Value("${spring.ai.dashscope.embedding.options.model:" + DEFAULT_EMBEDDING_MODEL + "}")
+            String embeddingModel) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.vectorIndexInitializerProvider = vectorIndexInitializerProvider;
         this.knowledgeDocumentMapper = knowledgeDocumentMapper;
         this.articleMapper = articleMapper;
         this.markdownSectionSplitter = markdownSectionSplitter;
         this.objectMapper = objectMapper;
+        this.embeddingModel = (embeddingModel == null || embeddingModel.isBlank())
+                ? DEFAULT_EMBEDDING_MODEL
+                : embeddingModel.trim();
     }
 
     /**
@@ -95,7 +118,8 @@ public class KnowledgeBaseService {
                     "pdf",
                     null,
                     chunkedDocuments,
-                    file.getSize());
+                    file.getSize(),
+                    SPLITTER_PDF);
 
             return toDto(saved);
         } finally {
@@ -226,7 +250,8 @@ public class KnowledgeBaseService {
                 docType,
                 articleId,
                 chunked,
-                fileSize);
+                fileSize,
+                SPLITTER_MARKDOWN);
         return toDto(saved);
     }
 
@@ -277,7 +302,8 @@ public class KnowledgeBaseService {
                     "article",
                     article.getArticleId(),
                     chunked,
-                    fullText.getBytes(StandardCharsets.UTF_8).length);
+                    fullText.getBytes(StandardCharsets.UTF_8).length,
+                    SPLITTER_MARKDOWN);
 
             syncedArticles++;
             totalChunks += chunked.size();
@@ -293,10 +319,15 @@ public class KnowledgeBaseService {
             String docType,
             Integer articleId,
             List<Document> chunkedDocuments,
-            long fileSize) {
-        KnowledgeDocument existing = findExisting(userId, sourceName, docType);
-        if (existing != null) {
-            deleteVectorsSafely(vectorStore, parseChunkIds(existing.getChunkIds()));
+            long fileSize,
+            String splitterVersion) {
+        List<KnowledgeDocument> existingList = findExistingDocuments(userId, sourceName, docType, articleId);
+        KnowledgeDocument existing = existingList.isEmpty() ? null : existingList.get(0);
+        for (KnowledgeDocument oldDoc : existingList) {
+            deleteVectorsSafely(vectorStore, parseChunkIds(oldDoc.getChunkIds()));
+        }
+        for (int i = 1; i < existingList.size(); i++) {
+            knowledgeDocumentMapper.deleteById(existingList.get(i).getId());
         }
 
         List<String> chunkIds = new ArrayList<>();
@@ -306,6 +337,8 @@ public class KnowledgeBaseService {
             doc.getMetadata().put("user_id", String.valueOf(userId));
             doc.getMetadata().put("source_filename", sourceName);
             doc.getMetadata().put("doc_type", docType);
+            doc.getMetadata().put("embedding_model", embeddingModel);
+            doc.getMetadata().put("splitter_version", splitterVersion);
             doc.getMetadata().putIfAbsent("chunk_index", i);
             doc.getMetadata().putIfAbsent("total_chunks", total);
             if (articleId != null) {
@@ -334,7 +367,8 @@ public class KnowledgeBaseService {
                 articleId,
                 chunkedDocuments.size(),
                 chunkIds,
-                fileSize);
+                fileSize,
+                splitterVersion);
     }
 
     /**
@@ -376,6 +410,36 @@ public class KnowledgeBaseService {
         return true;
     }
 
+    /**
+     * 按站内文章 ID 清理个人 RAG 知识库文档与向量切片（用于文章删除后的同步清理）。
+     */
+    public boolean deleteArticleFromKnowledgeBase(Long userId, Integer articleId) {
+        if (userId == null || articleId == null) {
+            return false;
+        }
+        List<KnowledgeDocument> docs = knowledgeDocumentMapper.selectList(
+                new LambdaQueryWrapper<KnowledgeDocument>()
+                        .eq(KnowledgeDocument::getUserId, userId)
+                        .eq(KnowledgeDocument::getArticleId, articleId)
+                        .eq(KnowledgeDocument::getDocType, "article"));
+        if (docs == null || docs.isEmpty()) {
+            return false;
+        }
+        VectorStore vectorStore = null;
+        try {
+            vectorStore = vectorStoreProvider.getIfAvailable();
+        } catch (Exception e) {
+            log.warn("Elasticsearch 未启动，跳过删除文章向量切片: articleId={}, reason={}", articleId, e.getMessage());
+        }
+        for (KnowledgeDocument doc : docs) {
+            if (vectorStore != null) {
+                deleteVectorsSafely(vectorStore, parseChunkIds(doc.getChunkIds()));
+            }
+            knowledgeDocumentMapper.deleteById(doc.getId());
+        }
+        return true;
+    }
+
     private VectorStore requireVectorStore() {
         VectorStore vectorStore;
         try {
@@ -389,12 +453,24 @@ public class KnowledgeBaseService {
         return vectorStore;
     }
 
-    private KnowledgeDocument findExisting(Long userId, String sourceName, String docType) {
-        return knowledgeDocumentMapper.selectOne(
+    private List<KnowledgeDocument> findExistingDocuments(
+            Long userId, String sourceName, String docType, Integer articleId) {
+        if (articleId != null && "article".equals(docType)) {
+            List<KnowledgeDocument> byArticleId = knowledgeDocumentMapper.selectList(
+                    new LambdaQueryWrapper<KnowledgeDocument>()
+                            .eq(KnowledgeDocument::getUserId, userId)
+                            .eq(KnowledgeDocument::getArticleId, articleId)
+                            .eq(KnowledgeDocument::getDocType, docType));
+            if (byArticleId != null && !byArticleId.isEmpty()) {
+                return byArticleId;
+            }
+        }
+        List<KnowledgeDocument> byName = knowledgeDocumentMapper.selectList(
                 new LambdaQueryWrapper<KnowledgeDocument>()
                         .eq(KnowledgeDocument::getUserId, userId)
                         .eq(KnowledgeDocument::getSourceName, sourceName)
                         .eq(KnowledgeDocument::getDocType, docType));
+        return byName != null ? byName : List.of();
     }
 
     private KnowledgeDocument upsertDocumentRecord(
@@ -405,16 +481,20 @@ public class KnowledgeBaseService {
             Integer articleId,
             int chunkCount,
             List<String> chunkIds,
-            long fileSize) {
+            long fileSize,
+            String splitterVersion) {
 
         String chunkIdsJson = serializeChunkIds(chunkIds);
         LocalDateTime now = LocalDateTime.now();
 
         if (existing != null) {
+            existing.setSourceName(sourceName);
             existing.setArticleId(articleId);
             existing.setChunkCount(chunkCount);
             existing.setChunkIds(chunkIdsJson);
             existing.setFileSize(fileSize);
+            existing.setEmbeddingModel(embeddingModel);
+            existing.setSplitterVersion(splitterVersion);
             existing.setGmtModified(now);
             knowledgeDocumentMapper.updateById(existing);
             return existing;
@@ -428,6 +508,8 @@ public class KnowledgeBaseService {
         record.setChunkCount(chunkCount);
         record.setChunkIds(chunkIdsJson);
         record.setFileSize(fileSize);
+        record.setEmbeddingModel(embeddingModel);
+        record.setSplitterVersion(splitterVersion);
         record.setGmtCreate(now);
         record.setGmtModified(now);
         knowledgeDocumentMapper.insert(record);
@@ -472,6 +554,8 @@ public class KnowledgeBaseService {
                 .articleId(doc.getArticleId())
                 .chunkCount(doc.getChunkCount())
                 .fileSize(doc.getFileSize())
+                .embeddingModel(doc.getEmbeddingModel())
+                .splitterVersion(doc.getSplitterVersion())
                 .gmtCreate(doc.getGmtCreate())
                 .gmtModified(doc.getGmtModified())
                 .build();

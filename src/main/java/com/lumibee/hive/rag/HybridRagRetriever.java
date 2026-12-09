@@ -50,7 +50,7 @@ public class HybridRagRetriever {
     private static final double DEFAULT_SIMILARITY_THRESHOLD = 0.42;
     private static final int DEFAULT_TOP_K = 5;
     private static final int RERANK_POOL_SIZE = 18;
-    private static final String DEFAULT_VECTOR_INDEX = "knowledge_base_vector_idx";
+    private static final String DEFAULT_VECTOR_INDEX = "hivelumi_knowledge";
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[a-zA-Z0-9_+#.-]+|[\\u4e00-\\u9fa5]+");
 
     private static final ExecutorService VIRTUAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
