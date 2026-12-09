@@ -3,6 +3,8 @@ package com.lumibee.hive.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lumibee.hive.dto.KnowledgeDocumentDTO;
 import com.lumibee.hive.model.User;
+import com.lumibee.hive.rag.KnowledgeGraphService;
+import com.lumibee.hive.rag.RagObservabilityService;
 import com.lumibee.hive.service.KnowledgeBaseService;
 import com.lumibee.hive.service.RagChatService;
 import com.lumibee.hive.service.RagConversationService;
@@ -53,6 +55,8 @@ public class RagController {
     private final UserService userService;
     private final ObjectMapper objectMapper;
     private final ObjectProvider<RagConversationService> ragConversationServiceProvider;
+    private final ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider;
+    private final ObjectProvider<RagObservabilityService> observabilityServiceProvider;
 
     public RagController(
             KnowledgeBaseService knowledgeBaseService,
@@ -60,7 +64,18 @@ public class RagController {
             RagEvaluationService ragEvaluationService,
             UserService userService,
             ObjectMapper objectMapper) {
-        this(knowledgeBaseService, ragChatService, ragEvaluationService, userService, objectMapper, null);
+        this(knowledgeBaseService, ragChatService, ragEvaluationService, userService, objectMapper, null, null, null);
+    }
+
+    public RagController(
+            KnowledgeBaseService knowledgeBaseService,
+            RagChatService ragChatService,
+            RagEvaluationService ragEvaluationService,
+            UserService userService,
+            ObjectMapper objectMapper,
+            ObjectProvider<RagConversationService> ragConversationServiceProvider) {
+        this(knowledgeBaseService, ragChatService, ragEvaluationService, userService, objectMapper,
+                ragConversationServiceProvider, null, null);
     }
 
     @Autowired
@@ -70,13 +85,17 @@ public class RagController {
             RagEvaluationService ragEvaluationService,
             UserService userService,
             ObjectMapper objectMapper,
-            ObjectProvider<RagConversationService> ragConversationServiceProvider) {
+            ObjectProvider<RagConversationService> ragConversationServiceProvider,
+            ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider,
+            ObjectProvider<RagObservabilityService> observabilityServiceProvider) {
         this.knowledgeBaseService = knowledgeBaseService;
         this.ragChatService = ragChatService;
         this.ragEvaluationService = ragEvaluationService;
         this.userService = userService;
         this.objectMapper = objectMapper;
         this.ragConversationServiceProvider = ragConversationServiceProvider;
+        this.knowledgeGraphServiceProvider = knowledgeGraphServiceProvider;
+        this.observabilityServiceProvider = observabilityServiceProvider;
     }
 
     /**
@@ -417,7 +436,74 @@ public class RagController {
     }
 
     /**
-     * RAG 多策略消融实验评测接口（对比 bm25 / naive / hybrid / advanced 检索指标）
+     * 查询当前用户个人知识库的轻量实体关系图谱摘要
+     */
+    @GetMapping("/graph")
+    public ResponseEntity<?> getKnowledgeGraph(
+            @RequestParam(value = "limit", defaultValue = "60") int limit,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        KnowledgeGraphService graphService = knowledgeGraphServiceProvider != null
+                ? knowledgeGraphServiceProvider.getIfAvailable()
+                : null;
+        if (graphService == null) {
+            return ResponseEntity.ok(Map.of("nodes", List.of(), "edges", List.of(), "edgeCount", 0));
+        }
+        return ResponseEntity.ok(graphService.getUserGraphSummary(currentUser.getId(), limit));
+    }
+
+    /**
+     * 获取 RAG 运行时 LLMOps 观测指标摘要
+     */
+    @GetMapping("/metrics")
+    public ResponseEntity<?> getRagMetrics(@AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        RagObservabilityService obs = observabilityServiceProvider != null
+                ? observabilityServiceProvider.getIfAvailable()
+                : null;
+        if (obs == null) {
+            return ResponseEntity.ok(Map.of());
+        }
+        return ResponseEntity.ok(obs.getMetricsSummary());
+    }
+
+    /**
+     * 提交 RAG 回答满意度反馈（up / down）
+     */
+    @PostMapping("/feedback")
+    public ResponseEntity<?> submitFeedback(
+            @RequestBody Map<String, Object> body,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        RagObservabilityService obs = observabilityServiceProvider != null
+                ? observabilityServiceProvider.getIfAvailable()
+                : null;
+        if (obs == null || body == null) {
+            return ResponseEntity.ok(Map.of("recorded", false));
+        }
+        String conversationId = body.get("conversationId") != null ? String.valueOf(body.get("conversationId")) : null;
+        Integer messageIndex = body.get("messageIndex") instanceof Number n ? n.intValue() : null;
+        String rating = body.get("rating") != null ? String.valueOf(body.get("rating")) : "";
+        String comment = body.get("comment") != null ? String.valueOf(body.get("comment")) : null;
+        try {
+            obs.recordFeedback(currentUser.getId(), conversationId, messageIndex, rating, comment);
+            return ResponseEntity.ok(Map.of("recorded", true, "rating", rating));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
+        }
+    }
+
+    /**
+     * RAG 多策略消融实验评测接口（同步，对比 bm25 / naive / hybrid / rerank / advanced 检索指标）
      */
     @PostMapping("/evaluate")
     public ResponseEntity<?> evaluateRetrieval(
@@ -427,6 +513,67 @@ public class RagController {
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
         }
+        ParsedEvalRequest req = parseEvalRequest(body);
+        try {
+            return ResponseEntity.ok(ragEvaluationService.evaluate(
+                    currentUser.getId(), req.modes(), req.customCases(), req.topK(),
+                    req.includeGenerationEval(), req.generationSampleLimit()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("message", e.getMessage()));
+        }
+    }
+
+    /**
+     * 异步发起 RAG 消融与原子声明级忠实度评测任务（避免前端超时）
+     */
+    @PostMapping("/evaluate/async")
+    public ResponseEntity<?> startAsyncEvaluation(
+            @RequestBody(required = false) Map<String, Object> body,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        ParsedEvalRequest req = parseEvalRequest(body);
+        try {
+            RagEvaluationService.EvalJobStatus job = ragEvaluationService.startAsyncEvaluation(
+                    currentUser.getId(), req.modes(), req.customCases(), req.topK(),
+                    req.includeGenerationEval(), req.generationSampleLimit());
+            return ResponseEntity.accepted().body(Map.of(
+                    "jobId", job.getJobId(),
+                    "status", job.getStatus(),
+                    "completedModes", job.getCompletedModes(),
+                    "totalModes", job.getTotalModes(),
+                    "currentMode", job.getCurrentMode()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("message", e.getMessage()));
+        }
+    }
+
+    /**
+     * 查询异步评测任务进度与最终报告
+     */
+    @GetMapping("/evaluate/jobs/{jobId}")
+    public ResponseEntity<?> getEvaluationJob(
+            @PathVariable String jobId,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        try {
+            RagEvaluationService.EvalJobStatus job = ragEvaluationService.getEvaluationJob(jobId, currentUser.getId());
+            return job != null ? ResponseEntity.ok(job) : ResponseEntity.notFound().build();
+        } catch (SecurityException e) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", e.getMessage()));
+        }
+    }
+
+    private ParsedEvalRequest parseEvalRequest(Map<String, Object> body) {
         int topK = 5;
         boolean includeGenerationEval = false;
         int generationSampleLimit = 6;
@@ -440,7 +587,7 @@ public class RagController {
                 includeGenerationEval = b;
             }
             if (body.get("generationSampleLimit") instanceof Number n) {
-                generationSampleLimit = Math.max(1, Math.min(10, n.intValue()));
+                generationSampleLimit = Math.max(1, Math.min(12, n.intValue()));
             }
             if (body.get("modes") instanceof List<?> rawModes) {
                 modes = rawModes.stream().map(String::valueOf).toList();
@@ -452,13 +599,14 @@ public class RagController {
                                 List.class, RagEvaluationService.EvalCase.class));
             }
         }
-        try {
-            return ResponseEntity.ok(ragEvaluationService.evaluate(
-                    currentUser.getId(), modes, customCases, topK, includeGenerationEval, generationSampleLimit));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
-        } catch (IllegalStateException e) {
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("message", e.getMessage()));
-        }
+        return new ParsedEvalRequest(topK, includeGenerationEval, generationSampleLimit, modes, customCases);
+    }
+
+    private record ParsedEvalRequest(
+            int topK,
+            boolean includeGenerationEval,
+            int generationSampleLimit,
+            List<String> modes,
+            List<RagEvaluationService.EvalCase> customCases) {
     }
 }

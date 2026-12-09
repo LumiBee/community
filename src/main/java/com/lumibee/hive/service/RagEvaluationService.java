@@ -21,12 +21,17 @@ import org.springframework.stereotype.Service;
 import java.io.InputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -41,14 +46,27 @@ public class RagEvaluationService {
 
     private static final List<String> DEFAULT_MODES = List.of("bm25", "naive", "hybrid", "rerank", "advanced");
     private static final Pattern JSON_BLOCK_PATTERN = Pattern.compile("\\{[\\s\\S]*\\}");
+    private static final int MAX_ASYNC_JOBS = 30;
+    private static final ExecutorService EVAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+
+    private final Map<String, EvalJobStatus> evalJobs = Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, false) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, EvalJobStatus> eldest) {
+                    return size() > MAX_ASYNC_JOBS;
+                }
+            });
 
     private static final String JUDGE_SYSTEM_PROMPT = """
-            你是一个客观严谨的 RAG 系统评测裁判。请根据【用户问题】、【检索到的参考上下文】和【系统最终回答】，严格按以下维度打分：
-            1. faithfulness (1-5 整数)：回答是否忠实于参考上下文或正确执行“未找到则拒答”？完全有依据或正确拒答给 5；轻微外推给 4；存在未经依据的编造给 1-2。
-            2. answerRelevance (1-5 整数)：回答是否清晰、切题地解答了用户问题（对于库外无法回答的问题，若礼貌拒答且不胡编则给 5）？
-            3. refusalCorrect (布尔值)：若问题标注为 answerable=false，系统是否正确拒答（未编造答案）？若 answerable=true，系统是否给出了有效解答而非错误拒答？
-            请只输出严格合法的 JSON 对象，不要包含 Markdown 代码块或其他解释：
-            {"faithfulness": 5, "answerRelevance": 5, "refusalCorrect": true, "reason": "简短理由"}
+            你是一个客观严谨的 RAG 系统评测裁判。请先将【系统最终回答】拆解为若干条独立可核验的原子事实声明（claims），再逐条核对是否被【检索到的参考上下文】直接支持（或符合库外拒答要求），并输出严格合法的 JSON 对象（不要包含 Markdown 代码块或其他解释）：
+            1. totalClaims (整数 >= 1)：回答中的核心事实声明总数（若为拒答回复可记为 1）。
+            2. supportedClaims (整数 0..totalClaims)：完全有参考上下文支撑（或严格执行未找到即拒答）的声明数。
+            3. unsupportedClaims (字符串数组)：未被上下文支持或存在编造的声明简述，无则输出 []。
+            4. faithfulness (1-5 整数)：回答忠实度综合评分；无编造或正确拒答给 5，轻微外推给 4，存在未经依据的编造给 1-2。
+            5. answerRelevance (1-5 整数)：回答是否清晰切题地解答了用户问题（库外题若礼貌拒答且不胡编则给 5）。
+            6. refusalCorrect (布尔值)：answerable=false 时是否正确拒答；answerable=true 时是否有效解答而非错误拒答。
+            JSON 示例：
+            {"totalClaims": 3, "supportedClaims": 3, "unsupportedClaims": [], "faithfulness": 5, "answerRelevance": 5, "refusalCorrect": true, "reason": "简短理由"}
             """;
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
@@ -106,8 +124,11 @@ public class RagEvaluationService {
         private boolean hitAt3;
         private boolean hitAt5;
         private double reciprocalRank;
+        private double ndcg;
+        private double contextPrecision;
         private double keywordCoverage;
         private long latencyMs;
+        private String routeType;
         private String rewrittenQuery;
         private boolean rerankApplied;
         private List<String> retrievedSources;
@@ -124,6 +145,10 @@ public class RagEvaluationService {
         private int faithfulness;
         private int answerRelevance;
         private boolean refusalCorrect;
+        private int totalClaims;
+        private int supportedClaims;
+        private double claimFaithfulness;
+        private List<String> unsupportedClaims;
         private String reason;
         private String answerPreview;
     }
@@ -134,6 +159,7 @@ public class RagEvaluationService {
     public static class GenerationSummary {
         private int sampledCases;
         private double avgFaithfulness;
+        private double avgClaimFaithfulness;
         private double avgAnswerRelevance;
         private double refusalAccuracy;
         private List<GenerationCaseOutcome> samples;
@@ -153,11 +179,28 @@ public class RagEvaluationService {
         private double hitRateAt3;
         private double hitRateAt5;
         private double mrrAt5;
+        private double ndcgAt5;
+        private double avgContextPrecision;
         private double avgKeywordCoverage;
         private double avgLatencyMs;
         private long p95LatencyMs;
         private GenerationSummary generationMetrics;
         private List<CaseEvalOutcome> details;
+    }
+
+    @Data
+    @Builder
+    @AllArgsConstructor
+    public static class EvalJobStatus {
+        private String jobId;
+        private Long userId;
+        private String status;
+        private int completedModes;
+        private int totalModes;
+        private String currentMode;
+        private String error;
+        private LocalDateTime createdAt;
+        private Map<String, Object> report;
     }
 
     public List<EvalCase> loadDefaultDataset() {
@@ -217,6 +260,79 @@ public class RagEvaluationService {
                 "results", metricsByMode);
     }
 
+    public EvalJobStatus startAsyncEvaluation(
+            Long userId,
+            List<String> requestedModes,
+            List<EvalCase> customCases,
+            int topK,
+            boolean includeGenerationEval,
+            int generationSampleLimit) {
+        VectorStore vectorStore = vectorStoreProvider.getIfAvailable();
+        if (vectorStore == null) {
+            throw new IllegalStateException("Elasticsearch 向量库未启动，无法执行检索评测");
+        }
+        List<EvalCase> cases = (customCases != null && !customCases.isEmpty())
+                ? customCases
+                : loadDefaultDataset();
+        if (cases.isEmpty()) {
+            throw new IllegalArgumentException("评测数据集为空");
+        }
+        List<String> modes = (requestedModes != null && !requestedModes.isEmpty())
+                ? requestedModes
+                : DEFAULT_MODES;
+        int k = topK > 0 ? topK : 5;
+        int genLimit = generationSampleLimit > 0 ? generationSampleLimit : 6;
+
+        String jobId = "eval-" + UUID.randomUUID().toString().substring(0, 8);
+        EvalJobStatus status = EvalJobStatus.builder()
+                .jobId(jobId)
+                .userId(userId)
+                .status("RUNNING")
+                .completedModes(0)
+                .totalModes(modes.size())
+                .currentMode(modes.get(0))
+                .createdAt(LocalDateTime.now())
+                .build();
+        evalJobs.put(jobId, status);
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                Map<String, ModeMetrics> metricsByMode = new LinkedHashMap<>();
+                for (int i = 0; i < modes.size(); i++) {
+                    String mode = modes.get(i);
+                    status.setCurrentMode(mode);
+                    metricsByMode.put(mode, evaluateSingleMode(
+                            vectorStore, userId, mode, cases, k, includeGenerationEval, genLimit));
+                    status.setCompletedModes(i + 1);
+                }
+                status.setReport(Map.of(
+                        "topK", k,
+                        "caseCount", cases.size(),
+                        "includeGenerationEval", includeGenerationEval,
+                        "modes", modes,
+                        "results", metricsByMode));
+                status.setStatus("COMPLETED");
+            } catch (Exception e) {
+                log.error("异步 RAG 评测失败: jobId={}", jobId, e);
+                status.setError(e.getMessage());
+                status.setStatus("FAILED");
+            }
+        }, EVAL_EXECUTOR);
+
+        return status;
+    }
+
+    public EvalJobStatus getEvaluationJob(String jobId, Long userId) {
+        EvalJobStatus job = evalJobs.get(jobId);
+        if (job == null) {
+            return null;
+        }
+        if (userId != null && job.getUserId() != null && !job.getUserId().equals(userId)) {
+            throw new SecurityException("无权查看其他用户的评测任务");
+        }
+        return job;
+    }
+
     private ModeMetrics evaluateSingleMode(
             VectorStore vectorStore,
             Long userId,
@@ -236,6 +352,8 @@ public class RagEvaluationService {
         int hit3 = 0;
         int hit5 = 0;
         double sumRr = 0.0;
+        double sumNdcg = 0.0;
+        double sumContextPrec = 0.0;
         double sumKeywordCov = 0.0;
 
         for (EvalCase evalCase : cases) {
@@ -255,6 +373,8 @@ public class RagEvaluationService {
             boolean h3 = firstRelevantRank > 0 && firstRelevantRank <= 3;
             boolean h5 = firstRelevantRank > 0 && firstRelevantRank <= 5;
             double rr = firstRelevantRank > 0 ? 1.0 / firstRelevantRank : 0.0;
+            double ndcg = evalCase.isAnswerable() ? computeNdcgAtK(docs, evalCase, topK) : 0.0;
+            double ctxPrec = evalCase.isAnswerable() ? computeContextPrecision(docs, evalCase, topK) : 0.0;
             double kwCov = computeKeywordCoverage(docs, evalCase.getExpectedKeywords());
 
             if (evalCase.isAnswerable()) {
@@ -263,6 +383,8 @@ public class RagEvaluationService {
                 if (h3) hit3++;
                 if (h5) hit5++;
                 sumRr += rr;
+                sumNdcg += ndcg;
+                sumContextPrec += ctxPrec;
                 sumKeywordCov += kwCov;
             } else {
                 outOfDomainCount++;
@@ -280,8 +402,11 @@ public class RagEvaluationService {
                     .hitAt3(h3)
                     .hitAt5(h5)
                     .reciprocalRank(round4(rr))
+                    .ndcg(round4(ndcg))
+                    .contextPrecision(round4(ctxPrec))
                     .keywordCoverage(round4(kwCov))
                     .latencyMs(result.getLatencyMs())
+                    .routeType(result.getRouteType())
                     .rewrittenQuery(result.getRewrittenQuery())
                     .rerankApplied(result.isRerankApplied())
                     .retrievedSources(retrievedSources)
@@ -309,6 +434,8 @@ public class RagEvaluationService {
                 .hitRateAt3(round4(hit3 / denom))
                 .hitRateAt5(round4(hit5 / denom))
                 .mrrAt5(round4(sumRr / denom))
+                .ndcgAt5(round4(sumNdcg / denom))
+                .avgContextPrecision(round4(sumContextPrec / denom))
                 .avgKeywordCoverage(round4(sumKeywordCov / denom))
                 .avgLatencyMs(Math.round(avgLatency * 10.0) / 10.0)
                 .p95LatencyMs(p95)
@@ -333,6 +460,7 @@ public class RagEvaluationService {
         List<GenerationCaseOutcome> outcomes = new ArrayList<>();
         int sumFaith = 0;
         int sumRel = 0;
+        double sumClaimFaith = 0.0;
         int refusalHits = 0;
 
         for (int idx : sampleIndices) {
@@ -343,10 +471,10 @@ public class RagEvaluationService {
 
             String answer = chatService.generateSingleTurnAnswer(evalCase.getQuestion(), docs, citations);
             StringBuilder contextBuilder = new StringBuilder();
-            for (int i = 0; i < Math.min(3, docs.size()); i++) {
+            for (int i = 0; i < Math.min(4, docs.size()); i++) {
                 String snippet = docs.get(i).getText() != null ? docs.get(i).getText() : "";
                 contextBuilder.append("[").append(i + 1).append("] ")
-                        .append(snippet.length() > 450 ? snippet.substring(0, 450) : snippet)
+                        .append(snippet.length() > 500 ? snippet.substring(0, 500) : snippet)
                         .append("\n");
             }
             String contextPreview = contextBuilder.isEmpty() ? "(空，未召回任何片段)" : contextBuilder.toString();
@@ -357,6 +485,9 @@ public class RagEvaluationService {
 
             int faith = 3;
             int rel = 3;
+            int totalClaims = 1;
+            int supportedClaims = 0;
+            List<String> unsupportedClaims = new ArrayList<>();
             boolean refOk = !evalCase.isAnswerable() && docs.isEmpty();
             String reason = "解析裁判结果失败";
 
@@ -366,20 +497,23 @@ public class RagEvaluationService {
                         .user(judgeInput)
                         .call()
                         .content();
-                Matcher m = JSON_BLOCK_PATTERN.matcher(rawJudge != null ? rawJudge : "");
-                if (m.find()) {
-                    JsonNode node = objectMapper.readTree(m.group());
-                    faith = Math.max(1, Math.min(5, node.path("faithfulness").asInt(3)));
-                    rel = Math.max(1, Math.min(5, node.path("answerRelevance").asInt(3)));
-                    refOk = node.path("refusalCorrect").asBoolean(refOk);
-                    reason = node.path("reason").asText("");
-                }
+                GenerationCaseOutcome parsed = parseJudgeResponse(
+                        rawJudge, evalCase, answer, refOk);
+                faith = parsed.getFaithfulness();
+                rel = parsed.getAnswerRelevance();
+                totalClaims = parsed.getTotalClaims();
+                supportedClaims = parsed.getSupportedClaims();
+                unsupportedClaims = parsed.getUnsupportedClaims();
+                refOk = parsed.isRefusalCorrect();
+                reason = parsed.getReason();
             } catch (Exception e) {
                 log.warn("LLM 裁判打分失败: {}", e.getMessage());
             }
 
+            double claimRatio = totalClaims > 0 ? round4((double) supportedClaims / totalClaims) : 0.0;
             sumFaith += faith;
             sumRel += rel;
+            sumClaimFaith += claimRatio;
             if (refOk) {
                 refusalHits++;
             }
@@ -397,6 +531,10 @@ public class RagEvaluationService {
                     .faithfulness(faith)
                     .answerRelevance(rel)
                     .refusalCorrect(refOk)
+                    .totalClaims(totalClaims)
+                    .supportedClaims(supportedClaims)
+                    .claimFaithfulness(claimRatio)
+                    .unsupportedClaims(unsupportedClaims)
                     .reason(reason)
                     .answerPreview(preview)
                     .build());
@@ -406,9 +544,59 @@ public class RagEvaluationService {
         return GenerationSummary.builder()
                 .sampledCases(outcomes.size())
                 .avgFaithfulness(round4(sumFaith / n))
+                .avgClaimFaithfulness(round4(sumClaimFaith / n))
                 .avgAnswerRelevance(round4(sumRel / n))
                 .refusalAccuracy(round4(refusalHits / n))
                 .samples(outcomes)
+                .build();
+    }
+
+    GenerationCaseOutcome parseJudgeResponse(String rawJudge, EvalCase evalCase, String answer, boolean defaultRefOk) {
+        int faith = 3;
+        int rel = 3;
+        int totalClaims = 1;
+        int supportedClaims = 0;
+        List<String> unsupportedClaims = new ArrayList<>();
+        boolean refOk = defaultRefOk;
+        String reason = "解析裁判结果失败";
+
+        try {
+            Matcher m = JSON_BLOCK_PATTERN.matcher(rawJudge != null ? rawJudge : "");
+            if (m.find()) {
+                JsonNode node = objectMapper.readTree(m.group());
+                faith = Math.max(1, Math.min(5, node.path("faithfulness").asInt(3)));
+                rel = Math.max(1, Math.min(5, node.path("answerRelevance").asInt(3)));
+                totalClaims = Math.max(1, node.path("totalClaims").asInt(1));
+                int defaultSupported = faith >= 4 ? totalClaims : Math.max(0, totalClaims - 1);
+                supportedClaims = Math.max(0, Math.min(totalClaims, node.path("supportedClaims").asInt(defaultSupported)));
+                if (node.has("unsupportedClaims") && node.get("unsupportedClaims").isArray()) {
+                    for (JsonNode item : node.get("unsupportedClaims")) {
+                        if (!item.asText("").isBlank()) {
+                            unsupportedClaims.add(item.asText());
+                        }
+                    }
+                }
+                refOk = node.path("refusalCorrect").asBoolean(defaultRefOk);
+                reason = node.path("reason").asText("");
+            }
+        } catch (Exception e) {
+            log.debug("解析裁判 JSON 失败: {}", e.getMessage());
+        }
+
+        return GenerationCaseOutcome.builder()
+                .id(evalCase != null ? evalCase.getId() : null)
+                .category(evalCase != null ? evalCase.getCategory() : null)
+                .question(evalCase != null ? evalCase.getQuestion() : null)
+                .answerable(evalCase == null || evalCase.isAnswerable())
+                .faithfulness(faith)
+                .answerRelevance(rel)
+                .refusalCorrect(refOk)
+                .totalClaims(totalClaims)
+                .supportedClaims(supportedClaims)
+                .claimFaithfulness(round4((double) supportedClaims / totalClaims))
+                .unsupportedClaims(unsupportedClaims)
+                .reason(reason)
+                .answerPreview(answer)
                 .build();
     }
 
@@ -456,6 +644,67 @@ public class RagEvaluationService {
             }
         }
         return 0;
+    }
+
+    double computeNdcgAtK(List<Document> docs, EvalCase evalCase, int topK) {
+        if (docs == null || docs.isEmpty()) {
+            return 0.0;
+        }
+        int k = Math.min(Math.max(1, topK), docs.size());
+        double dcg = 0.0;
+        for (int i = 0; i < k; i++) {
+            double rel = gradedRelevance(docs.get(i), evalCase);
+            if (rel > 0) {
+                dcg += (Math.pow(2.0, rel) - 1.0) / (Math.log(i + 2.0) / Math.log(2.0));
+            }
+        }
+        int expectedCount = (evalCase.getExpectedSources() != null && !evalCase.getExpectedSources().isEmpty())
+                ? Math.min(Math.max(1, topK), evalCase.getExpectedSources().size())
+                : 1;
+        double idcg = 0.0;
+        for (int i = 0; i < expectedCount; i++) {
+            idcg += (Math.pow(2.0, 2.0) - 1.0) / (Math.log(i + 2.0) / Math.log(2.0));
+        }
+        return idcg > 0 ? Math.min(1.0, dcg / idcg) : 0.0;
+    }
+
+    double computeContextPrecision(List<Document> docs, EvalCase evalCase, int topK) {
+        if (docs == null || docs.isEmpty()) {
+            return 0.0;
+        }
+        int k = Math.min(Math.max(1, topK), docs.size());
+        int relevantSoFar = 0;
+        double sumPrecision = 0.0;
+        for (int i = 0; i < k; i++) {
+            if (gradedRelevance(docs.get(i), evalCase) >= 1.0) {
+                relevantSoFar++;
+                sumPrecision += (double) relevantSoFar / (i + 1);
+            }
+        }
+        return relevantSoFar > 0 ? sumPrecision / relevantSoFar : 0.0;
+    }
+
+    private double gradedRelevance(Document doc, EvalCase evalCase) {
+        List<String> expectedSources = evalCase.getExpectedSources() != null ? evalCase.getExpectedSources() : List.of();
+        List<String> expectedKeywords = evalCase.getExpectedKeywords() != null ? evalCase.getExpectedKeywords() : List.of();
+        String rawSource = String.valueOf(doc.getMetadata().getOrDefault("source_filename", ""));
+        String source = decodeSafely(rawSource).toLowerCase(Locale.ROOT);
+        String text = (doc.getText() != null ? doc.getText() : "").toLowerCase(Locale.ROOT);
+
+        boolean sourceMatch = expectedSources.isEmpty() || expectedSources.stream()
+                .anyMatch(s -> source.contains(s.toLowerCase(Locale.ROOT)));
+        long kwMatched = expectedKeywords.stream()
+                .filter(kw -> text.contains(kw.toLowerCase(Locale.ROOT)))
+                .count();
+        boolean fullKeywordMatch = expectedKeywords.isEmpty() || kwMatched > 0;
+
+        if (sourceMatch && fullKeywordMatch) {
+            return 2.0;
+        }
+        if (sourceMatch || (!expectedKeywords.isEmpty() && kwMatched >= Math.max(1, expectedKeywords.size() / 2.0))) {
+            return 1.0;
+        }
+        return 0.0;
     }
 
     private double computeKeywordCoverage(List<Document> docs, List<String> expectedKeywords) {

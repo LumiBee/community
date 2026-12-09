@@ -10,6 +10,7 @@ import com.lumibee.hive.mapper.RagParentChunkMapper;
 import com.lumibee.hive.model.Article;
 import com.lumibee.hive.model.KnowledgeDocument;
 import com.lumibee.hive.model.RagParentChunk;
+import com.lumibee.hive.rag.KnowledgeGraphService;
 import com.lumibee.hive.rag.MarkdownSectionSplitter;
 import com.lumibee.hive.rag.RagRetrievalCacheService;
 import com.lumibee.hive.rag.VectorIndexInitializer;
@@ -68,6 +69,7 @@ public class KnowledgeBaseService {
     private final String embeddingModel;
     private final ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider;
     private final ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider;
+    private final ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider;
 
     public KnowledgeBaseService(
             ObjectProvider<VectorStore> vectorStoreProvider,
@@ -77,7 +79,7 @@ public class KnowledgeBaseService {
             MarkdownSectionSplitter markdownSectionSplitter,
             ObjectMapper objectMapper) {
         this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
-                articleMapper, markdownSectionSplitter, objectMapper, DEFAULT_EMBEDDING_MODEL, null, null);
+                articleMapper, markdownSectionSplitter, objectMapper, DEFAULT_EMBEDDING_MODEL, null, null, null);
     }
 
     public KnowledgeBaseService(
@@ -89,7 +91,7 @@ public class KnowledgeBaseService {
             ObjectMapper objectMapper,
             String embeddingModel) {
         this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
-                articleMapper, markdownSectionSplitter, objectMapper, embeddingModel, null, null);
+                articleMapper, markdownSectionSplitter, objectMapper, embeddingModel, null, null, null);
     }
 
     @Autowired
@@ -103,7 +105,8 @@ public class KnowledgeBaseService {
             @Value("${spring.ai.dashscope.embedding.options.model:" + DEFAULT_EMBEDDING_MODEL + "}")
             String embeddingModel,
             ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider,
-            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider) {
+            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider,
+            ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.vectorIndexInitializerProvider = vectorIndexInitializerProvider;
         this.knowledgeDocumentMapper = knowledgeDocumentMapper;
@@ -115,6 +118,7 @@ public class KnowledgeBaseService {
                 : embeddingModel.trim();
         this.parentChunkMapperProvider = parentChunkMapperProvider;
         this.retrievalCacheServiceProvider = retrievalCacheServiceProvider;
+        this.knowledgeGraphServiceProvider = knowledgeGraphServiceProvider;
     }
 
     /**
@@ -535,6 +539,7 @@ public class KnowledgeBaseService {
         }
 
         persistParentChunks(userId, sourceName, docType, articleId, parentChunks);
+        indexKnowledgeGraph(userId, sourceName, existing != null ? existing.getSourceName() : null, parentChunks);
 
         VectorIndexInitializer initializer = vectorIndexInitializerProvider.getIfAvailable();
         if (initializer != null) {
@@ -622,6 +627,32 @@ public class KnowledgeBaseService {
         }
     }
 
+    private void indexKnowledgeGraph(
+            Long userId,
+            String sourceName,
+            String oldSourceName,
+            List<MarkdownSectionSplitter.ParentChunk> parentChunks) {
+        KnowledgeGraphService graphService = knowledgeGraphServiceProvider != null
+                ? knowledgeGraphServiceProvider.getIfAvailable()
+                : null;
+        if (graphService == null) {
+            return;
+        }
+        if (oldSourceName != null && !oldSourceName.equals(sourceName)) {
+            graphService.deleteDocumentGraph(userId, oldSourceName);
+        }
+        graphService.indexDocumentGraph(userId, sourceName, parentChunks);
+    }
+
+    private void deleteKnowledgeGraph(Long userId, String sourceName) {
+        KnowledgeGraphService graphService = knowledgeGraphServiceProvider != null
+                ? knowledgeGraphServiceProvider.getIfAvailable()
+                : null;
+        if (graphService != null && sourceName != null) {
+            graphService.deleteDocumentGraph(userId, sourceName);
+        }
+    }
+
     /**
      * 获取当前用户知识库中的所有已入库文档列表。
      */
@@ -658,6 +689,7 @@ public class KnowledgeBaseService {
         }
 
         deleteExistingParentChunks(userId, existing.getSourceName(), existing.getDocType(), existing.getArticleId());
+        deleteKnowledgeGraph(userId, existing.getSourceName());
         knowledgeDocumentMapper.deleteById(docId);
         invalidateRetrievalCache(userId);
         return true;
@@ -688,6 +720,7 @@ public class KnowledgeBaseService {
             if (vectorStore != null) {
                 deleteVectorsSafely(vectorStore, parseChunkIds(doc.getChunkIds()));
             }
+            deleteKnowledgeGraph(userId, doc.getSourceName());
             knowledgeDocumentMapper.deleteById(doc.getId());
         }
         deleteExistingParentChunks(userId, null, "article", articleId);

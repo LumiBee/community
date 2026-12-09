@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.lumibee.hive.rag.RagObservabilityService;
 import com.lumibee.hive.service.DataWarmupService;
 import com.lumibee.hive.service.RedisClearCacheService;
 import com.lumibee.hive.service.RedisMonitoringService;
@@ -38,6 +39,9 @@ public class MonitoringController {
     @Autowired
     private HealthEndpoint healthEndpoint;
 
+    @Autowired(required = false)
+    private RagObservabilityService ragObservabilityService;
+
     @GetMapping("/cache/stats")
     @Operation(summary = "获取缓存统计信息", description = "获取缓存的命中率、Redis状态等统计信息")
     public ResponseEntity<Map<String, Object>> getCacheStats() {
@@ -63,6 +67,9 @@ public class MonitoringController {
         // 获取缓存统计
         Map<String, Object> cacheStats = redisMonitoringService.getCacheStats();
         summary.put("cache", cacheStats);
+        if (ragObservabilityService != null) {
+            summary.put("rag", ragObservabilityService.getMetricsSummary());
+        }
         
         // 添加时间戳
         summary.put("timestamp", System.currentTimeMillis());

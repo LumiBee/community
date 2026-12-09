@@ -64,17 +64,30 @@ public class HybridRagRetriever {
     private final ObjectProvider<QueryRouter> queryRouterProvider;
     private final ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider;
     private final ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider;
+    private final ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider;
+    private final ObjectProvider<RagObservabilityService> observabilityServiceProvider;
     private final String vectorIndexName;
 
     public HybridRagRetriever(ObjectProvider<QueryRewriter> queryRewriterProvider) {
-        this(queryRewriterProvider, null, DEFAULT_VECTOR_INDEX, null, null, null);
+        this(queryRewriterProvider, null, DEFAULT_VECTOR_INDEX, null, null, null, null, null);
     }
 
     public HybridRagRetriever(
             ObjectProvider<QueryRewriter> queryRewriterProvider,
             ObjectProvider<DashScopeRerankClient> rerankClientProvider,
             String vectorIndexName) {
-        this(queryRewriterProvider, rerankClientProvider, vectorIndexName, null, null, null);
+        this(queryRewriterProvider, rerankClientProvider, vectorIndexName, null, null, null, null, null);
+    }
+
+    public HybridRagRetriever(
+            ObjectProvider<QueryRewriter> queryRewriterProvider,
+            ObjectProvider<DashScopeRerankClient> rerankClientProvider,
+            String vectorIndexName,
+            ObjectProvider<QueryRouter> queryRouterProvider,
+            ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider,
+            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider) {
+        this(queryRewriterProvider, rerankClientProvider, vectorIndexName,
+                queryRouterProvider, parentChunkMapperProvider, retrievalCacheServiceProvider, null, null);
     }
 
     @Autowired
@@ -85,12 +98,16 @@ public class HybridRagRetriever {
             String vectorIndexName,
             ObjectProvider<QueryRouter> queryRouterProvider,
             ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider,
-            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider) {
+            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider,
+            ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider,
+            ObjectProvider<RagObservabilityService> observabilityServiceProvider) {
         this.queryRewriterProvider = queryRewriterProvider;
         this.rerankClientProvider = rerankClientProvider;
         this.queryRouterProvider = queryRouterProvider;
         this.parentChunkMapperProvider = parentChunkMapperProvider;
         this.retrievalCacheServiceProvider = retrievalCacheServiceProvider;
+        this.knowledgeGraphServiceProvider = knowledgeGraphServiceProvider;
+        this.observabilityServiceProvider = observabilityServiceProvider;
         this.vectorIndexName = (vectorIndexName == null || vectorIndexName.isBlank())
                 ? DEFAULT_VECTOR_INDEX
                 : vectorIndexName;
@@ -154,6 +171,7 @@ public class HybridRagRetriever {
         if (cacheService != null) {
             RetrievalResult cached = cacheService.get(userId, fileName, mode, question, finalTopK, startNanos);
             if (cached != null) {
+                recordObservability(cached);
                 return cached;
             }
         }
@@ -182,10 +200,7 @@ public class HybridRagRetriever {
                     .documents(naiveDocs)
                     .citations(buildCitations(naiveDocs, null, null))
                     .build();
-            if (cacheService != null) {
-                cacheService.put(userId, fileName, mode, question, finalTopK, result);
-            }
-            return result;
+            return finishRetrieval(result, cacheService, userId, fileName, mode, question, finalTopK);
         }
 
         if ("bm25".equals(mode)) {
@@ -204,10 +219,7 @@ public class HybridRagRetriever {
                     .documents(bm25Docs)
                     .citations(buildCitations(bm25Docs, null, null))
                     .build();
-            if (cacheService != null) {
-                cacheService.put(userId, fileName, mode, question, finalTopK, result);
-            }
-            return result;
+            return finishRetrieval(result, cacheService, userId, fileName, mode, question, finalTopK);
         }
 
         QueryRouter.RouteType routeType = resolveRouteType(mode, question, fileName, recentHistory);
@@ -229,10 +241,7 @@ public class HybridRagRetriever {
                         .documents(globalDocs)
                         .citations(globalCitations)
                         .build();
-                if (cacheService != null) {
-                    cacheService.put(userId, fileName, mode, question, finalTopK, globalResult);
-                }
-                return globalResult;
+                return finishRetrieval(globalResult, cacheService, userId, fileName, mode, question, finalTopK);
             }
             routeType = QueryRouter.RouteType.SEMANTIC_COMPLEX;
         }
@@ -262,12 +271,23 @@ public class HybridRagRetriever {
                 () -> searchEsBm25(vectorStore, bm25Query, candidateK, userId, fileName),
                 VIRTUAL_EXECUTOR);
 
+        KnowledgeGraphService graphService = ("advanced".equals(mode) && knowledgeGraphServiceProvider != null)
+                ? knowledgeGraphServiceProvider.getIfAvailable()
+                : null;
+        CompletableFuture<List<Document>> graphFuture = graphService != null
+                ? CompletableFuture.supplyAsync(
+                        () -> graphService.expandMultiHopContext(userId, primaryVectorQuery, fileName, Math.max(finalTopK, 6)),
+                        VIRTUAL_EXECUTOR)
+                : CompletableFuture.completedFuture(List.of());
+
         List<Document> primaryCandidates = primaryFuture.join();
         List<Document> secondaryCandidates = secondaryFuture.join();
         List<Document> bm25Candidates = bm25Future.join();
+        List<Document> graphCandidates = graphFuture.join();
 
         boolean singleDocScoped = fileName != null && !fileName.isBlank();
-        if (singleDocScoped && primaryCandidates.isEmpty() && secondaryCandidates.isEmpty() && bm25Candidates.isEmpty()) {
+        if (singleDocScoped && primaryCandidates.isEmpty() && secondaryCandidates.isEmpty()
+                && bm25Candidates.isEmpty() && graphCandidates.isEmpty()) {
             primaryCandidates = safeSearch(
                     vectorStore,
                     buildSearchRequest(primaryVectorQuery, candidateK, 0.0, filterExpression));
@@ -277,10 +297,12 @@ public class HybridRagRetriever {
         Map<String, Integer> primaryRank = new HashMap<>();
         Map<String, Integer> secondaryRank = new HashMap<>();
         Map<String, Integer> bm25Rank = new HashMap<>();
+        Map<String, Integer> graphRank = new HashMap<>();
 
         registerRankedCandidates(docByKey, primaryRank, primaryCandidates);
         registerRankedCandidates(docByKey, secondaryRank, secondaryCandidates);
         registerRankedCandidates(docByKey, bm25Rank, bm25Candidates);
+        registerRankedCandidates(docByKey, graphRank, graphCandidates);
 
         if (docByKey.isEmpty()) {
             RetrievalResult emptyResult = RetrievalResult.builder()
@@ -297,10 +319,7 @@ public class HybridRagRetriever {
                     .documents(List.of())
                     .citations(List.of())
                     .build();
-            if (cacheService != null) {
-                cacheService.put(userId, fileName, mode, question, finalTopK, emptyResult);
-            }
-            return emptyResult;
+            return finishRetrieval(emptyResult, cacheService, userId, fileName, mode, question, finalTopK);
         }
 
         double bm25Weight = (routeType == QueryRouter.RouteType.EXACT_TERM) ? 1.15 : 0.95;
@@ -309,6 +328,7 @@ public class HybridRagRetriever {
                 primaryRank,
                 secondaryRank,
                 bm25Rank,
+                graphRank,
                 bm25Query,
                 bm25Weight);
 
@@ -359,10 +379,31 @@ public class HybridRagRetriever {
                 .documents(hydrated.documents())
                 .citations(hydrated.citations())
                 .build();
+        return finishRetrieval(finalResult, cacheService, userId, fileName, mode, question, finalTopK);
+    }
+
+    private RetrievalResult finishRetrieval(
+            RetrievalResult result,
+            RagRetrievalCacheService cacheService,
+            Long userId,
+            String fileName,
+            String mode,
+            String question,
+            int finalTopK) {
         if (cacheService != null) {
-            cacheService.put(userId, fileName, mode, question, finalTopK, finalResult);
+            cacheService.put(userId, fileName, mode, question, finalTopK, result);
         }
-        return finalResult;
+        recordObservability(result);
+        return result;
+    }
+
+    private void recordObservability(RetrievalResult result) {
+        RagObservabilityService obs = observabilityServiceProvider != null
+                ? observabilityServiceProvider.getIfAvailable()
+                : null;
+        if (obs != null) {
+            obs.recordRetrieval(result);
+        }
     }
 
     public List<Document> fuseWithRrf(
@@ -383,7 +424,7 @@ public class HybridRagRetriever {
             int topK) {
 
         Map<String, Double> rrfScores = computeRrfScores(
-                docByKey, primaryVectorRank, secondaryVectorRank, bm25Rank, queryText);
+                docByKey, primaryVectorRank, secondaryVectorRank, bm25Rank, Map.of(), queryText, 0.95);
 
         return docByKey.entrySet().stream()
                 .sorted((a, b) -> Double.compare(
@@ -399,15 +440,7 @@ public class HybridRagRetriever {
             Map<String, Integer> primaryVectorRank,
             Map<String, Integer> secondaryVectorRank,
             Map<String, Integer> bm25Rank,
-            String queryText) {
-        return computeRrfScores(docByKey, primaryVectorRank, secondaryVectorRank, bm25Rank, queryText, 0.95);
-    }
-
-    private Map<String, Double> computeRrfScores(
-            Map<String, Document> docByKey,
-            Map<String, Integer> primaryVectorRank,
-            Map<String, Integer> secondaryVectorRank,
-            Map<String, Integer> bm25Rank,
+            Map<String, Integer> graphRank,
             String queryText,
             double bm25Weight) {
 
@@ -446,6 +479,10 @@ public class HybridRagRetriever {
             Integer bRank = bm25Rank != null ? bm25Rank.get(key) : null;
             if (bRank != null) {
                 score += bm25Weight / (RRF_K + bRank);
+            }
+            Integer gRank = graphRank != null ? graphRank.get(key) : null;
+            if (gRank != null) {
+                score += 0.80 / (RRF_K + gRank);
             }
             Integer lRank = lexicalRank.get(key);
             if (lRank != null) {

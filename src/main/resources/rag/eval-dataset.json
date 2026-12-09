@@ -222,5 +222,69 @@
     "expectedSources": [],
     "expectedKeywords": [],
     "answerable": false
+  },
+  {
+    "id": "q29",
+    "category": "multi_hop",
+    "question": "在博客系统高并发发布和读取场景中，Redisson 分布式锁和 Redis 分级 TTL 缓存清理是如何配合保障一致性的？",
+    "expectedSources": ["分布式锁使用指南.md", "自动清理缓存设计.md"],
+    "expectedKeywords": ["Redisson", "TTL", "缓存"],
+    "answerable": true
+  },
+  {
+    "id": "q30",
+    "category": "multi_hop",
+    "question": "结合前后端分离的 CORS 约束与 JWT 无状态认证机制，请求在 Spring Security 过滤器链中是如何被鉴权放行的？",
+    "expectedSources": ["CORS 初步理解学习.md", "JWT 核心概念.md", "Spring Security实战-构建安全的Web应用.md"],
+    "expectedKeywords": ["CORS", "JWT", "过滤器"],
+    "answerable": true
+  },
+  {
+    "id": "q31",
+    "category": "multi_hop",
+    "question": "Spring Boot 3.x 升级到 ElasticsearchClient 后，系统是如何结合向量检索与 boosting 相关性控制提升搜索精度的？",
+    "expectedSources": ["elasticsearch-spring-boot-3-fix.md", "向量检索学习指南.md", "Elasticsearch 相关性控制的艺术.md"],
+    "expectedKeywords": ["ElasticsearchClient", "向量", "boosting"],
+    "answerable": true
+  },
+  {
+    "id": "q32",
+    "category": "multi_hop",
+    "question": "在 SSE 流式问答场景下，Spring Security 异步派发授权异常和 Redis 哨兵故障切换分别会对线上可用性造成什么影响？",
+    "expectedSources": ["SS6 和 SSE 引发的问题md.md", "Redis10_哨兵模式.md"],
+    "expectedKeywords": ["SseEmitter", "哨兵"],
+    "answerable": true
+  },
+  {
+    "id": "q33",
+    "category": "negative_trap",
+    "question": "RedisBloom 模块中的 Cuckoo Filter（布谷鸟过滤器）在删除元素时指纹哈希冲突如何实现重定位？",
+    "expectedSources": [],
+    "expectedKeywords": [],
+    "answerable": false
+  },
+  {
+    "id": "q34",
+    "category": "negative_trap",
+    "question": "Docker Swarm 集群内置的 Raft 共识算法中 Manager 节点日志快照压缩周期参数如何调优？",
+    "expectedSources": [],
+    "expectedKeywords": [],
+    "answerable": false
+  },
+  {
+    "id": "q35",
+    "category": "negative_trap",
+    "question": "Spring WebFlux Reactor Netty 在 Epoll 边缘触发模式下 Zero-Copy sendfile 零拷贝底层源码怎么实现？",
+    "expectedSources": [],
+    "expectedKeywords": [],
+    "answerable": false
+  },
+  {
+    "id": "q36",
+    "category": "negative_trap",
+    "question": "MySQL InnoDB 8.0 Undo Log 历史列表长度超过 100 万时 Purge 线程并行度动态自适应算法是什么？",
+    "expectedSources": [],
+    "expectedKeywords": [],
+    "answerable": false
   }
 ]

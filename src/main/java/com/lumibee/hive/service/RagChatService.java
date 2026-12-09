@@ -6,6 +6,7 @@ import com.lumibee.hive.model.Article;
 import com.lumibee.hive.rag.HybridRagRetriever;
 import com.lumibee.hive.rag.MarkdownSectionSplitter;
 import com.lumibee.hive.rag.QueryRouter;
+import com.lumibee.hive.rag.RagObservabilityService;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -33,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 @Log4j2
@@ -47,6 +49,7 @@ public class RagChatService {
     private final ObjectProvider<RagConversationService> conversationServiceProvider;
     private final ObjectProvider<ArticleMapper> articleMapperProvider;
     private final ObjectProvider<MarkdownSectionSplitter> markdownSplitterProvider;
+    private final ObjectProvider<RagObservabilityService> observabilityServiceProvider;
 
     private final Map<String, Deque<RagConversationService.ChatTurn>> fallbackStore = Collections.synchronizedMap(
             new LinkedHashMap<>(64, 0.75f, true) {
@@ -89,13 +92,26 @@ public class RagChatService {
             HybridRagRetriever hybridRagRetriever,
             ObjectProvider<RagConversationService> conversationServiceProvider,
             ObjectProvider<ArticleMapper> articleMapperProvider,
-            ObjectProvider<MarkdownSectionSplitter> markdownSplitterProvider) {
+            ObjectProvider<MarkdownSectionSplitter> markdownSplitterProvider,
+            ObjectProvider<RagObservabilityService> observabilityServiceProvider) {
         this.chatClient = chatClientBuilder.build();
         this.vectorStoreProvider = vectorStoreProvider;
         this.hybridRagRetriever = hybridRagRetriever;
         this.conversationServiceProvider = conversationServiceProvider;
         this.articleMapperProvider = articleMapperProvider;
         this.markdownSplitterProvider = markdownSplitterProvider;
+        this.observabilityServiceProvider = observabilityServiceProvider;
+    }
+
+    public RagChatService(
+            ChatClient.Builder chatClientBuilder,
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            HybridRagRetriever hybridRagRetriever,
+            ObjectProvider<RagConversationService> conversationServiceProvider,
+            ObjectProvider<ArticleMapper> articleMapperProvider,
+            ObjectProvider<MarkdownSectionSplitter> markdownSplitterProvider) {
+        this(chatClientBuilder, vectorStoreProvider, hybridRagRetriever,
+                conversationServiceProvider, articleMapperProvider, markdownSplitterProvider, null);
     }
 
     @Data
@@ -228,10 +244,29 @@ public class RagChatService {
         promptMessages.add(new UserMessage(question));
 
         final String finalRewrittenQuery = retrieval.getRewrittenQuery();
+        final String finalMode = retrieval.getMode();
+        final long genStartNanos = System.nanoTime();
+        final AtomicBoolean firstTokenRecorded = new AtomicBoolean(false);
         StringBuilder answerBuffer = new StringBuilder();
         Flux<String> answerStream = chatClient.prompt(new Prompt(promptMessages)).stream().content()
-                .doOnNext(answerBuffer::append)
+                .doOnNext(chunk -> {
+                    if (chunk != null && !chunk.isEmpty() && firstTokenRecorded.compareAndSet(false, true)) {
+                        RagObservabilityService obs = observabilityServiceProvider != null
+                                ? observabilityServiceProvider.getIfAvailable()
+                                : null;
+                        if (obs != null) {
+                            obs.recordGenerationTtft((System.nanoTime() - genStartNanos) / 1_000_000L, finalMode);
+                        }
+                    }
+                    answerBuffer.append(chunk);
+                })
                 .doOnComplete(() -> {
+                    RagObservabilityService obs = observabilityServiceProvider != null
+                            ? observabilityServiceProvider.getIfAvailable()
+                            : null;
+                    if (obs != null) {
+                        obs.recordGenerationDuration((System.nanoTime() - genStartNanos) / 1_000_000L, finalMode);
+                    }
                     if (sessionKey != null && !answerBuffer.isEmpty()) {
                         appendTurn(userId, conversationId, question, answerBuffer.toString(),
                                 finalRewrittenQuery, citations);
