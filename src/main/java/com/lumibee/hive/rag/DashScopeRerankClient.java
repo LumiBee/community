@@ -17,9 +17,14 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 多平台文本重排序客户端：
@@ -37,6 +42,8 @@ public class DashScopeRerankClient {
             "https://api.siliconflow.cn/v1/rerank";
     private static final MediaType JSON_MEDIA = MediaType.get("application/json; charset=utf-8");
     private static final int MAX_DOC_CHARS = 1800;
+    private static final double SCORE_GAP_RATIO = 0.38;
+    private static final Pattern TERM_PATTERN = Pattern.compile("[a-zA-Z0-9_+#.-]{2,}|[\\u4e00-\\u9fa5]{2,}");
 
     private final OkHttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -115,7 +122,7 @@ public class DashScopeRerankClient {
         List<String> docTexts = new ArrayList<>(candidates.size());
         for (Document doc : candidates) {
             String text = doc.getText() != null ? doc.getText() : "";
-            docTexts.add(text.length() > MAX_DOC_CHARS ? text.substring(0, MAX_DOC_CHARS) : text);
+            docTexts.add(extractBestWindow(text, query, MAX_DOC_CHARS));
         }
 
         // 优先走硅基流动（provider=siliconflow 或 provider=auto 且已配置 SILICONFLOW_API_KEY）
@@ -210,7 +217,7 @@ public class DashScopeRerankClient {
         }
     }
 
-    private RerankOutcome parseRerankResults(
+    RerankOutcome parseRerankResults(
             JsonNode results,
             List<Document> candidates,
             int topK,
@@ -219,7 +226,7 @@ public class DashScopeRerankClient {
             return new RerankOutcome(false, candidates, Map.of());
         }
 
-        List<ScoredEntry> scoredEntries = new ArrayList<>();
+        List<ScoredEntry> allScored = new ArrayList<>();
         Map<String, Double> scoreByKey = new HashMap<>();
 
         for (JsonNode item : results) {
@@ -231,13 +238,17 @@ public class DashScopeRerankClient {
             Document orig = candidates.get(idx);
             String key = keyOf(orig);
             scoreByKey.put(key, score);
-            if (!applyThresholdFilter || score >= minScore) {
-                scoredEntries.add(new ScoredEntry(orig, score));
-            }
+            allScored.add(new ScoredEntry(orig, score));
         }
 
-        scoredEntries.sort(Comparator.comparingDouble(ScoredEntry::score).reversed());
-        List<Document> reranked = scoredEntries.stream()
+        allScored.sort(Comparator.comparingDouble(ScoredEntry::score).reversed());
+        double topScore = allScored.isEmpty() ? 0.0 : allScored.get(0).score();
+        double effectiveThreshold = applyThresholdFilter
+                ? Math.max(minScore, topScore * SCORE_GAP_RATIO)
+                : 0.0;
+
+        List<Document> reranked = allScored.stream()
+                .filter(entry -> !applyThresholdFilter || entry.score() >= effectiveThreshold)
                 .limit(Math.max(1, topK))
                 .map(entry -> Document.builder()
                         .id(entry.doc().getId())
@@ -248,6 +259,55 @@ public class DashScopeRerankClient {
                 .toList();
 
         return new RerankOutcome(true, reranked, scoreByKey);
+    }
+
+    /**
+     * 对超长候选文本按查询关键词最先命中的位置居中截取 Rerank 窗口，同时尽量保留开头的文档面包屑前缀。
+     */
+    String extractBestWindow(String text, String query, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        if (text.length() <= maxChars) {
+            return text;
+        }
+        String headerPrefix = "";
+        int bodyStart = 0;
+        if (text.startsWith("[文档:")) {
+            int nl = text.indexOf('\n');
+            if (nl > 0 && nl < 160) {
+                headerPrefix = text.substring(0, nl + 1);
+                bodyStart = nl + 1;
+            }
+        }
+        int budget = Math.max(200, maxChars - headerPrefix.length());
+        String body = text.substring(bodyStart);
+        if (body.length() <= budget) {
+            return text;
+        }
+
+        Set<String> terms = new HashSet<>();
+        if (query != null) {
+            Matcher m = TERM_PATTERN.matcher(query.toLowerCase(Locale.ROOT));
+            while (m.find()) {
+                terms.add(m.group());
+            }
+        }
+
+        String lowerBody = body.toLowerCase(Locale.ROOT);
+        int earliestMatch = -1;
+        for (String term : terms) {
+            int pos = lowerBody.indexOf(term);
+            if (pos >= 0 && (earliestMatch < 0 || pos < earliestMatch)) {
+                earliestMatch = pos;
+            }
+        }
+
+        if (earliestMatch < 0 || earliestMatch < budget / 2) {
+            return headerPrefix + body.substring(0, budget);
+        }
+        int start = Math.max(0, Math.min(body.length() - budget, earliestMatch - budget / 3));
+        return headerPrefix + body.substring(start, start + budget);
     }
 
     private String keyOf(Document doc) {

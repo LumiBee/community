@@ -6,15 +6,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lumibee.hive.dto.KnowledgeDocumentDTO;
 import com.lumibee.hive.mapper.ArticleMapper;
 import com.lumibee.hive.mapper.KnowledgeDocumentMapper;
+import com.lumibee.hive.mapper.RagParentChunkMapper;
 import com.lumibee.hive.model.Article;
 import com.lumibee.hive.model.KnowledgeDocument;
+import com.lumibee.hive.model.RagParentChunk;
 import com.lumibee.hive.rag.MarkdownSectionSplitter;
+import com.lumibee.hive.rag.RagRetrievalCacheService;
 import com.lumibee.hive.rag.VectorIndexInitializer;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.reader.pdf.PagePdfDocumentReader;
 import org.springframework.ai.reader.pdf.config.PdfDocumentReaderConfig;
-import org.springframework.ai.transformer.splitter.TokenTextSplitter;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,6 +24,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import javax.xml.XMLConstants;
@@ -36,8 +40,12 @@ import java.nio.file.Files;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -48,8 +56,8 @@ public class KnowledgeBaseService {
     private static final int VECTOR_BATCH_SIZE = 10;
     private static final int MAX_DOCX_XML_BYTES = 10 * 1024 * 1024; // 10MB 防 Zip Bomb
     private static final String DEFAULT_EMBEDDING_MODEL = "qwen3.7-text-embedding";
-    private static final String SPLITTER_PDF = "v1-pdf-token";
-    private static final String SPLITTER_MARKDOWN = "v1-markdown-section";
+    private static final String SPLITTER_PDF = "v2-pdf-parent-child";
+    private static final String SPLITTER_MARKDOWN = "v2-markdown-parent-child";
 
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final ObjectProvider<VectorIndexInitializer> vectorIndexInitializerProvider;
@@ -58,6 +66,8 @@ public class KnowledgeBaseService {
     private final MarkdownSectionSplitter markdownSectionSplitter;
     private final ObjectMapper objectMapper;
     private final String embeddingModel;
+    private final ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider;
+    private final ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider;
 
     public KnowledgeBaseService(
             ObjectProvider<VectorStore> vectorStoreProvider,
@@ -67,7 +77,19 @@ public class KnowledgeBaseService {
             MarkdownSectionSplitter markdownSectionSplitter,
             ObjectMapper objectMapper) {
         this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
-                articleMapper, markdownSectionSplitter, objectMapper, DEFAULT_EMBEDDING_MODEL);
+                articleMapper, markdownSectionSplitter, objectMapper, DEFAULT_EMBEDDING_MODEL, null, null);
+    }
+
+    public KnowledgeBaseService(
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            ObjectProvider<VectorIndexInitializer> vectorIndexInitializerProvider,
+            KnowledgeDocumentMapper knowledgeDocumentMapper,
+            ArticleMapper articleMapper,
+            MarkdownSectionSplitter markdownSectionSplitter,
+            ObjectMapper objectMapper,
+            String embeddingModel) {
+        this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
+                articleMapper, markdownSectionSplitter, objectMapper, embeddingModel, null, null);
     }
 
     @Autowired
@@ -79,7 +101,9 @@ public class KnowledgeBaseService {
             MarkdownSectionSplitter markdownSectionSplitter,
             ObjectMapper objectMapper,
             @Value("${spring.ai.dashscope.embedding.options.model:" + DEFAULT_EMBEDDING_MODEL + "}")
-            String embeddingModel) {
+            String embeddingModel,
+            ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider,
+            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.vectorIndexInitializerProvider = vectorIndexInitializerProvider;
         this.knowledgeDocumentMapper = knowledgeDocumentMapper;
@@ -89,6 +113,8 @@ public class KnowledgeBaseService {
         this.embeddingModel = (embeddingModel == null || embeddingModel.isBlank())
                 ? DEFAULT_EMBEDDING_MODEL
                 : embeddingModel.trim();
+        this.parentChunkMapperProvider = parentChunkMapperProvider;
+        this.retrievalCacheServiceProvider = retrievalCacheServiceProvider;
     }
 
     /**
@@ -108,8 +134,18 @@ public class KnowledgeBaseService {
                     PdfDocumentReaderConfig.builder().build());
             List<Document> rawDocuments = pdfReader.get();
 
-            TokenTextSplitter textSplitter = new TokenTextSplitter(600, 150, 5, 10000, true);
-            List<Document> chunkedDocuments = textSplitter.split(rawDocuments);
+            List<MarkdownSectionSplitter.PageSectionInput> cleanedPages = cleanPdfPages(rawDocuments);
+            Map<String, Object> baseMeta = new HashMap<>();
+            baseMeta.put("user_id", String.valueOf(userId));
+            baseMeta.put("source_filename", originalFilename);
+            baseMeta.put("doc_type", "pdf");
+
+            String keyPrefix = buildParentKeyPrefix(userId, "pdf");
+            MarkdownSectionSplitter.ParentChildResult splitResult =
+                    markdownSectionSplitter.splitPagesParentChild(originalFilename, cleanedPages, baseMeta, keyPrefix);
+            if (splitResult.childDocuments().isEmpty()) {
+                throw new IllegalArgumentException("PDF 文档中未提取到有效文本: " + originalFilename);
+            }
 
             KnowledgeDocument saved = storeChunkedDocuments(
                     vectorStore,
@@ -117,7 +153,8 @@ public class KnowledgeBaseService {
                     originalFilename,
                     "pdf",
                     null,
-                    chunkedDocuments,
+                    splitResult.parents(),
+                    splitResult.childDocuments(),
                     file.getSize(),
                     SPLITTER_PDF);
 
@@ -138,12 +175,12 @@ public class KnowledgeBaseService {
     }
 
     /**
-     * 解析并向量化上传的 Word (.docx) 文档（仅读取 word/document.xml 段落文本，禁用外部 DTD 实体）。
+     * 解析并向量化上传的 Word (.docx) 文档（提取标题层级与表格结构，禁用外部 DTD 实体）。
      */
     public KnowledgeDocumentDTO processAndStoreDocx(MultipartFile file, Long userId) throws IOException {
         String originalFilename = StringUtils.cleanPath(
                 file.getOriginalFilename() != null ? file.getOriginalFilename() : "document.docx");
-        String extractedText = extractDocxText(file.getInputStream());
+        String extractedText = extractDocxMarkdown(file.getInputStream());
         if (extractedText.isBlank()) {
             throw new IllegalArgumentException("DOCX 文档中未提取到有效文本: " + originalFilename);
         }
@@ -167,7 +204,70 @@ public class KnowledgeBaseService {
                 fullText.getBytes(StandardCharsets.UTF_8).length);
     }
 
-    private String extractDocxText(InputStream inputStream) throws IOException {
+    List<MarkdownSectionSplitter.PageSectionInput> cleanPdfPages(List<Document> rawPages) {
+        if (rawPages == null || rawPages.isEmpty()) {
+            return List.of();
+        }
+        List<List<String>> pageLines = new ArrayList<>(rawPages.size());
+        Map<String, Integer> boundaryLineFreq = new HashMap<>();
+
+        for (Document pageDoc : rawPages) {
+            String text = pageDoc.getText() != null ? pageDoc.getText().replace("\r\n", "\n") : "";
+            List<String> lines = new ArrayList<>();
+            for (String rawLine : text.split("\n")) {
+                String trimmed = rawLine.trim();
+                if (!trimmed.isEmpty()) {
+                    lines.add(trimmed);
+                }
+            }
+            pageLines.add(lines);
+
+            if (rawPages.size() >= 3 && !lines.isEmpty()) {
+                Set<String> seenOnPage = new HashSet<>();
+                seenOnPage.add(lines.get(0));
+                seenOnPage.add(lines.get(lines.size() - 1));
+                for (String candidate : seenOnPage) {
+                    if (candidate.length() <= 80) {
+                        boundaryLineFreq.merge(candidate, 1, Integer::sum);
+                    }
+                }
+            }
+        }
+
+        int repeatThreshold = Math.max(2, (int) Math.ceil(rawPages.size() * 0.4));
+        Set<String> noiseLines = new HashSet<>();
+        for (Map.Entry<String, Integer> entry : boundaryLineFreq.entrySet()) {
+            if (entry.getValue() >= repeatThreshold) {
+                noiseLines.add(entry.getKey());
+            }
+        }
+
+        List<MarkdownSectionSplitter.PageSectionInput> cleaned = new ArrayList<>(rawPages.size());
+        for (int i = 0; i < rawPages.size(); i++) {
+            Document pageDoc = rawPages.get(i);
+            Object rawPageNum = pageDoc.getMetadata() != null ? pageDoc.getMetadata().get("page_number") : null;
+            int pageNumber = (rawPageNum instanceof Number n) ? n.intValue() : (i + 1);
+
+            List<String> lines = pageLines.get(i);
+            StringBuilder sb = new StringBuilder();
+            for (String line : lines) {
+                if (noiseLines.contains(line)) {
+                    continue;
+                }
+                if (!sb.isEmpty()) {
+                    sb.append('\n');
+                }
+                sb.append(line);
+            }
+            String body = sb.toString().trim();
+            if (!body.isEmpty()) {
+                cleaned.add(new MarkdownSectionSplitter.PageSectionInput(pageNumber, body));
+            }
+        }
+        return cleaned;
+    }
+
+    String extractDocxMarkdown(InputStream inputStream) throws IOException {
         byte[] documentXmlBytes = null;
         try (ZipInputStream zis = new ZipInputStream(inputStream)) {
             ZipEntry entry;
@@ -202,20 +302,119 @@ public class KnowledgeBaseService {
 
             var builder = factory.newDocumentBuilder();
             var xmlDoc = builder.parse(new ByteArrayInputStream(documentXmlBytes));
-            NodeList paragraphs = xmlDoc.getElementsByTagNameNS("*", "p");
-            StringBuilder textBuilder = new StringBuilder();
-            for (int i = 0; i < paragraphs.getLength(); i++) {
-                String line = paragraphs.item(i).getTextContent();
-                if (line != null && !line.isBlank()) {
-                    textBuilder.append(line.trim()).append("\n\n");
+
+            NodeList bodyNodes = xmlDoc.getElementsByTagNameNS("*", "body");
+            StringBuilder markdownBuilder = new StringBuilder();
+            if (bodyNodes.getLength() > 0) {
+                NodeList children = bodyNodes.item(0).getChildNodes();
+                for (int i = 0; i < children.getLength(); i++) {
+                    Node child = children.item(i);
+                    if (child.getNodeType() != Node.ELEMENT_NODE) {
+                        continue;
+                    }
+                    String localName = child.getLocalName();
+                    if ("p".equals(localName)) {
+                        appendDocxParagraph((Element) child, markdownBuilder);
+                    } else if ("tbl".equals(localName)) {
+                        appendDocxTable((Element) child, markdownBuilder);
+                    }
+                }
+            } else {
+                NodeList paragraphs = xmlDoc.getElementsByTagNameNS("*", "p");
+                for (int i = 0; i < paragraphs.getLength(); i++) {
+                    if (paragraphs.item(i) instanceof Element elem) {
+                        appendDocxParagraph(elem, markdownBuilder);
+                    }
                 }
             }
-            return textBuilder.toString().trim();
+            return markdownBuilder.toString().trim();
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
             throw new IOException("解析 DOCX XML 内容失败: " + e.getMessage(), e);
         }
+    }
+
+    private void appendDocxParagraph(Element paragraph, StringBuilder out) {
+        String text = paragraph.getTextContent();
+        if (text == null || text.isBlank()) {
+            return;
+        }
+        String trimmed = text.trim();
+        int headingLevel = resolveDocxHeadingLevel(paragraph);
+        if (headingLevel > 0) {
+            out.append("#".repeat(Math.min(4, headingLevel))).append(' ').append(trimmed).append("\n\n");
+        } else {
+            out.append(trimmed).append("\n\n");
+        }
+    }
+
+    private int resolveDocxHeadingLevel(Element paragraph) {
+        NodeList pStyles = paragraph.getElementsByTagNameNS("*", "pStyle");
+        if (pStyles.getLength() == 0) {
+            return 0;
+        }
+        if (pStyles.item(0) instanceof Element styleElem) {
+            String val = styleElem.getAttributeNS("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "val");
+            if (val == null || val.isBlank()) {
+                val = styleElem.getAttribute("w:val");
+            }
+            if (val == null || val.isBlank()) {
+                val = styleElem.getAttribute("val");
+            }
+            if (val == null) {
+                return 0;
+            }
+            String lower = val.trim().toLowerCase(Locale.ROOT);
+            if ("title".equals(lower) || "heading1".equals(lower) || "1".equals(lower)) return 1;
+            if ("subtitle".equals(lower) || "heading2".equals(lower) || "2".equals(lower)) return 2;
+            if ("heading3".equals(lower) || "3".equals(lower)) return 3;
+            if ("heading4".equals(lower) || "4".equals(lower)) return 4;
+        }
+        return 0;
+    }
+
+    private void appendDocxTable(Element table, StringBuilder out) {
+        NodeList rowNodes = table.getElementsByTagNameNS("*", "tr");
+        List<List<String>> rows = new ArrayList<>();
+        int maxCols = 0;
+        for (int r = 0; r < rowNodes.getLength(); r++) {
+            if (!(rowNodes.item(r) instanceof Element rowElem)) {
+                continue;
+            }
+            NodeList cellNodes = rowElem.getElementsByTagNameNS("*", "tc");
+            List<String> cells = new ArrayList<>();
+            for (int c = 0; c < cellNodes.getLength(); c++) {
+                String raw = cellNodes.item(c).getTextContent();
+                String cellText = raw != null
+                        ? raw.replaceAll("\\s+", " ").replace("|", "\\|").trim()
+                        : "";
+                cells.add(cellText);
+            }
+            if (!cells.isEmpty()) {
+                maxCols = Math.max(maxCols, cells.size());
+                rows.add(cells);
+            }
+        }
+        if (rows.isEmpty() || maxCols == 0) {
+            return;
+        }
+        for (int r = 0; r < rows.size(); r++) {
+            List<String> cells = rows.get(r);
+            out.append('|');
+            for (int c = 0; c < maxCols; c++) {
+                out.append(' ').append(c < cells.size() ? cells.get(c) : "").append(" |");
+            }
+            out.append('\n');
+            if (r == 0) {
+                out.append('|');
+                for (int c = 0; c < maxCols; c++) {
+                    out.append(" --- |");
+                }
+                out.append('\n');
+            }
+        }
+        out.append('\n');
     }
 
     public KnowledgeDocumentDTO ingestMarkdownContent(
@@ -238,8 +437,10 @@ public class KnowledgeBaseService {
             baseMeta.put("article_id", articleId);
         }
 
-        List<Document> chunked = markdownSectionSplitter.split(sourceName, content, baseMeta);
-        if (chunked.isEmpty()) {
+        String keyPrefix = buildParentKeyPrefix(userId, docType);
+        MarkdownSectionSplitter.ParentChildResult splitResult =
+                markdownSectionSplitter.splitParentChild(sourceName, content, baseMeta, keyPrefix);
+        if (splitResult.childDocuments().isEmpty()) {
             throw new IllegalArgumentException("文档无可提取的文本内容: " + sourceName);
         }
 
@@ -249,7 +450,8 @@ public class KnowledgeBaseService {
                 sourceName,
                 docType,
                 articleId,
-                chunked,
+                splitResult.parents(),
+                splitResult.childDocuments(),
                 fileSize,
                 SPLITTER_MARKDOWN);
         return toDto(saved);
@@ -259,7 +461,7 @@ public class KnowledgeBaseService {
      * 将当前用户在社区内已发布的文章一键同步到个人 RAG 知识库。
      */
     public Map<String, Object> syncUserPublishedArticles(Long userId) {
-        VectorStore vectorStore = requireVectorStore();
+        requireVectorStore();
 
         List<Article> publishedArticles = articleMapper.selectList(
                 new LambdaQueryWrapper<Article>()
@@ -279,34 +481,10 @@ public class KnowledgeBaseService {
             if (article.getContent() == null || article.getContent().isBlank()) {
                 continue;
             }
-            String title = (article.getTitle() != null && !article.getTitle().isBlank())
-                    ? article.getTitle().trim()
-                    : "文章 #" + article.getArticleId();
-            String fullText = "# " + title + "\n\n" + article.getContent();
-
-            Map<String, Object> baseMeta = new HashMap<>();
-            baseMeta.put("user_id", String.valueOf(userId));
-            baseMeta.put("source_filename", title);
-            baseMeta.put("doc_type", "article");
-            baseMeta.put("article_id", article.getArticleId());
-
-            List<Document> chunked = markdownSectionSplitter.split(title, fullText, baseMeta);
-            if (chunked.isEmpty()) {
-                continue;
-            }
-
-            storeChunkedDocuments(
-                    vectorStore,
-                    userId,
-                    title,
-                    "article",
-                    article.getArticleId(),
-                    chunked,
-                    fullText.getBytes(StandardCharsets.UTF_8).length,
-                    SPLITTER_MARKDOWN);
-
+            KnowledgeDocumentDTO dto = syncSingleArticle(
+                    userId, article.getArticleId(), article.getTitle(), article.getContent());
             syncedArticles++;
-            totalChunks += chunked.size();
+            totalChunks += dto.getChunkCount() != null ? dto.getChunkCount() : 0;
         }
 
         return Map.of("syncedArticles", syncedArticles, "totalChunks", totalChunks);
@@ -318,6 +496,7 @@ public class KnowledgeBaseService {
             String sourceName,
             String docType,
             Integer articleId,
+            List<MarkdownSectionSplitter.ParentChunk> parentChunks,
             List<Document> chunkedDocuments,
             long fileSize,
             String splitterVersion) {
@@ -329,6 +508,7 @@ public class KnowledgeBaseService {
         for (int i = 1; i < existingList.size(); i++) {
             knowledgeDocumentMapper.deleteById(existingList.get(i).getId());
         }
+        deleteExistingParentChunks(userId, existing != null ? existing.getSourceName() : sourceName, docType, articleId);
 
         List<String> chunkIds = new ArrayList<>();
         int total = chunkedDocuments.size();
@@ -354,12 +534,14 @@ public class KnowledgeBaseService {
             vectorStore.accept(chunkedDocuments.subList(start, end));
         }
 
+        persistParentChunks(userId, sourceName, docType, articleId, parentChunks);
+
         VectorIndexInitializer initializer = vectorIndexInitializerProvider.getIfAvailable();
         if (initializer != null) {
             initializer.ensureIkSubfieldIfNeeded();
         }
 
-        return upsertDocumentRecord(
+        KnowledgeDocument saved = upsertDocumentRecord(
                 existing,
                 userId,
                 sourceName,
@@ -369,6 +551,75 @@ public class KnowledgeBaseService {
                 chunkIds,
                 fileSize,
                 splitterVersion);
+
+        invalidateRetrievalCache(userId);
+        return saved;
+    }
+
+    private String buildParentKeyPrefix(Long userId, String docType) {
+        return (userId != null ? userId : 0L) + ":" + docType + ":" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    private void deleteExistingParentChunks(Long userId, String sourceName, String docType, Integer articleId) {
+        RagParentChunkMapper mapper = parentChunkMapperProvider != null
+                ? parentChunkMapperProvider.getIfAvailable()
+                : null;
+        if (mapper == null || userId == null) {
+            return;
+        }
+        try {
+            if (articleId != null && "article".equals(docType)) {
+                mapper.delete(new LambdaQueryWrapper<RagParentChunk>()
+                        .eq(RagParentChunk::getUserId, userId)
+                        .eq(RagParentChunk::getArticleId, articleId)
+                        .eq(RagParentChunk::getDocType, docType));
+            } else {
+                mapper.delete(new LambdaQueryWrapper<RagParentChunk>()
+                        .eq(RagParentChunk::getUserId, userId)
+                        .eq(RagParentChunk::getSourceFilename, sourceName)
+                        .eq(RagParentChunk::getDocType, docType));
+            }
+        } catch (Exception e) {
+            log.debug("清理旧父级切片失败（已忽略）: {}", e.getMessage());
+        }
+    }
+
+    private void persistParentChunks(
+            Long userId,
+            String sourceName,
+            String docType,
+            Integer articleId,
+            List<MarkdownSectionSplitter.ParentChunk> parentChunks) {
+        RagParentChunkMapper mapper = parentChunkMapperProvider != null
+                ? parentChunkMapperProvider.getIfAvailable()
+                : null;
+        if (mapper == null || parentChunks == null || parentChunks.isEmpty()) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        for (MarkdownSectionSplitter.ParentChunk parent : parentChunks) {
+            RagParentChunk entity = new RagParentChunk();
+            entity.setParentKey(parent.parentKey());
+            entity.setUserId(userId);
+            entity.setDocType(docType);
+            entity.setSourceFilename(sourceName);
+            entity.setArticleId(articleId);
+            entity.setSectionTitle(parent.sectionTitle());
+            entity.setPageNumber(parent.pageNumber());
+            entity.setChunkOrder(parent.chunkOrder());
+            entity.setContent(parent.content());
+            entity.setGmtCreate(now);
+            mapper.insert(entity);
+        }
+    }
+
+    private void invalidateRetrievalCache(Long userId) {
+        RagRetrievalCacheService cacheService = retrievalCacheServiceProvider != null
+                ? retrievalCacheServiceProvider.getIfAvailable()
+                : null;
+        if (cacheService != null) {
+            cacheService.invalidateUserCache(userId);
+        }
     }
 
     /**
@@ -406,7 +657,9 @@ public class KnowledgeBaseService {
             }
         }
 
+        deleteExistingParentChunks(userId, existing.getSourceName(), existing.getDocType(), existing.getArticleId());
         knowledgeDocumentMapper.deleteById(docId);
+        invalidateRetrievalCache(userId);
         return true;
     }
 
@@ -437,6 +690,8 @@ public class KnowledgeBaseService {
             }
             knowledgeDocumentMapper.deleteById(doc.getId());
         }
+        deleteExistingParentChunks(userId, null, "article", articleId);
+        invalidateRetrievalCache(userId);
         return true;
     }
 

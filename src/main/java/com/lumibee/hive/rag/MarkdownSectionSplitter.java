@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -14,18 +15,185 @@ import java.util.regex.Pattern;
  * Markdown 结构化语义切分器：
  * 1. 按一级/二级/三级标题拆分为语义章节，保留标题层级面包屑上下文
  * 2. 保护围栏代码块（``` / ~~~）完整性，避免从代码块中间截断导致语义破碎
- * 3. 对超长章节按段落或字符窗口平滑切分，并控制单块长度适配 Embedding 模型限制
+ * 3. 支持单层切分与 Parent-Child（小块向量检索、大块上下文召回）双层切分
  */
 @Component
 public class MarkdownSectionSplitter {
 
     private static final int DEFAULT_MAX_CHARS = 1000;
     private static final int DEFAULT_OVERLAP_CHARS = 120;
+    private static final int DEFAULT_PARENT_MAX_CHARS = 1800;
+    private static final int DEFAULT_PARENT_OVERLAP_CHARS = 160;
+    private static final int DEFAULT_CHILD_MAX_CHARS = 450;
+    private static final int DEFAULT_CHILD_OVERLAP_CHARS = 90;
     private static final Pattern HEADING_PATTERN = Pattern.compile("^(#{1,4})\\s+(.+?)\\s*$");
     private static final Pattern FRONTMATTER_PATTERN = Pattern.compile("^---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n?");
 
+    public record ParentChunk(
+            String parentKey,
+            String sectionTitle,
+            Integer pageNumber,
+            int chunkOrder,
+            String content) {
+    }
+
+    public record ParentChildResult(
+            List<ParentChunk> parents,
+            List<Document> childDocuments) {
+    }
+
+    public record PageSectionInput(int pageNumber, String text) {
+    }
+
     public List<Document> split(String sourceName, String markdownContent, Map<String, Object> baseMetadata) {
         return split(sourceName, markdownContent, baseMetadata, DEFAULT_MAX_CHARS, DEFAULT_OVERLAP_CHARS);
+    }
+
+    public ParentChildResult splitParentChild(
+            String sourceName,
+            String markdownContent,
+            Map<String, Object> baseMetadata,
+            String keyPrefix) {
+        return splitParentChild(
+                sourceName,
+                markdownContent,
+                baseMetadata,
+                keyPrefix,
+                DEFAULT_PARENT_MAX_CHARS,
+                DEFAULT_PARENT_OVERLAP_CHARS,
+                DEFAULT_CHILD_MAX_CHARS,
+                DEFAULT_CHILD_OVERLAP_CHARS);
+    }
+
+    public ParentChildResult splitParentChild(
+            String sourceName,
+            String markdownContent,
+            Map<String, Object> baseMetadata,
+            String keyPrefix,
+            int parentMaxChars,
+            int parentOverlapChars,
+            int childMaxChars,
+            int childOverlapChars) {
+
+        if (markdownContent == null || markdownContent.isBlank()) {
+            return new ParentChildResult(List.of(), List.of());
+        }
+
+        String cleaned = stripFrontmatter(markdownContent).replace("\r\n", "\n").trim();
+        if (cleaned.isEmpty()) {
+            return new ParentChildResult(List.of(), List.of());
+        }
+
+        String safePrefix = (keyPrefix == null || keyPrefix.isBlank())
+                ? UUID.randomUUID().toString().substring(0, 8)
+                : keyPrefix;
+
+        List<Section> sections = parseSections(sourceName, cleaned);
+        List<ParentChunk> parents = new ArrayList<>();
+        List<Document> children = new ArrayList<>();
+        int parentOrder = 0;
+
+        for (Section section : sections) {
+            List<String> parentBodies = splitSectionBody(section.body(), parentMaxChars, parentOverlapChars);
+            for (String parentBody : parentBodies) {
+                if (parentBody.isBlank()) {
+                    continue;
+                }
+                String parentKey = safePrefix + ":p" + parentOrder;
+                String contextualParent = buildContextualChunk(sourceName, section.breadcrumb(), parentBody);
+                parents.add(new ParentChunk(parentKey, section.breadcrumb(), null, parentOrder, contextualParent));
+                parentOrder++;
+
+                List<String> childPieces = splitSectionBody(parentBody, childMaxChars, childOverlapChars);
+                if (childPieces.isEmpty()) {
+                    childPieces = List.of(parentBody);
+                }
+                for (String childPiece : childPieces) {
+                    if (childPiece.isBlank()) {
+                        continue;
+                    }
+                    String contextualChild = buildContextualChunk(sourceName, section.breadcrumb(), childPiece);
+                    Map<String, Object> meta = baseMetadata != null ? new HashMap<>(baseMetadata) : new HashMap<>();
+                    if (section.breadcrumb() != null && !section.breadcrumb().isBlank()) {
+                        meta.put("section_title", section.breadcrumb());
+                    }
+                    meta.put("parent_key", parentKey);
+                    children.add(new Document(contextualChild, meta));
+                }
+            }
+        }
+
+        finalizeChunkMetadata(children);
+        return new ParentChildResult(parents, children);
+    }
+
+    public ParentChildResult splitPagesParentChild(
+            String sourceName,
+            List<PageSectionInput> pages,
+            Map<String, Object> baseMetadata,
+            String keyPrefix) {
+        if (pages == null || pages.isEmpty()) {
+            return new ParentChildResult(List.of(), List.of());
+        }
+        String safePrefix = (keyPrefix == null || keyPrefix.isBlank())
+                ? UUID.randomUUID().toString().substring(0, 8)
+                : keyPrefix;
+
+        List<ParentChunk> parents = new ArrayList<>();
+        List<Document> children = new ArrayList<>();
+        int parentOrder = 0;
+
+        for (PageSectionInput page : pages) {
+            if (page.text() == null || page.text().isBlank()) {
+                continue;
+            }
+            String normalized = page.text().replace("\r\n", "\n").trim();
+            List<Section> sections = parseSections(sourceName, normalized);
+            for (Section section : sections) {
+                List<String> parentBodies = splitSectionBody(
+                        section.body(), DEFAULT_PARENT_MAX_CHARS, DEFAULT_PARENT_OVERLAP_CHARS);
+                for (String parentBody : parentBodies) {
+                    if (parentBody.isBlank()) {
+                        continue;
+                    }
+                    String parentKey = safePrefix + ":p" + parentOrder;
+                    String contextualParent = buildContextualChunk(sourceName, section.breadcrumb(), parentBody);
+                    parents.add(new ParentChunk(
+                            parentKey, section.breadcrumb(), page.pageNumber(), parentOrder, contextualParent));
+                    parentOrder++;
+
+                    List<String> childPieces = splitSectionBody(
+                            parentBody, DEFAULT_CHILD_MAX_CHARS, DEFAULT_CHILD_OVERLAP_CHARS);
+                    if (childPieces.isEmpty()) {
+                        childPieces = List.of(parentBody);
+                    }
+                    for (String childPiece : childPieces) {
+                        if (childPiece.isBlank()) {
+                            continue;
+                        }
+                        String contextualChild = buildContextualChunk(sourceName, section.breadcrumb(), childPiece);
+                        Map<String, Object> meta = baseMetadata != null ? new HashMap<>(baseMetadata) : new HashMap<>();
+                        if (section.breadcrumb() != null && !section.breadcrumb().isBlank()) {
+                            meta.put("section_title", section.breadcrumb());
+                        }
+                        meta.put("page_number", page.pageNumber());
+                        meta.put("parent_key", parentKey);
+                        children.add(new Document(contextualChild, meta));
+                    }
+                }
+            }
+        }
+
+        finalizeChunkMetadata(children);
+        return new ParentChildResult(parents, children);
+    }
+
+    private void finalizeChunkMetadata(List<Document> chunks) {
+        int total = chunks.size();
+        for (int i = 0; i < total; i++) {
+            chunks.get(i).getMetadata().put("chunk_index", i);
+            chunks.get(i).getMetadata().put("total_chunks", total);
+        }
     }
 
     public List<Document> split(

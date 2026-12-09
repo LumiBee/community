@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lumibee.hive.dto.RagCitationDTO;
+import com.lumibee.hive.rag.DashScopeRerankClient;
 import com.lumibee.hive.rag.HybridRagRetriever;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -54,6 +55,7 @@ public class RagEvaluationService {
     private final HybridRagRetriever hybridRagRetriever;
     private final ObjectProvider<RagChatService> ragChatServiceProvider;
     private final ObjectProvider<ChatClient.Builder> chatClientBuilderProvider;
+    private final ObjectProvider<DashScopeRerankClient> rerankClientProvider;
     private final ObjectMapper objectMapper;
 
     public RagEvaluationService(
@@ -62,10 +64,22 @@ public class RagEvaluationService {
             ObjectProvider<RagChatService> ragChatServiceProvider,
             ObjectProvider<ChatClient.Builder> chatClientBuilderProvider,
             ObjectMapper objectMapper) {
+        this(vectorStoreProvider, hybridRagRetriever, ragChatServiceProvider, chatClientBuilderProvider, null, objectMapper);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RagEvaluationService(
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            HybridRagRetriever hybridRagRetriever,
+            ObjectProvider<RagChatService> ragChatServiceProvider,
+            ObjectProvider<ChatClient.Builder> chatClientBuilderProvider,
+            ObjectProvider<DashScopeRerankClient> rerankClientProvider,
+            ObjectMapper objectMapper) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.hybridRagRetriever = hybridRagRetriever;
         this.ragChatServiceProvider = ragChatServiceProvider;
         this.chatClientBuilderProvider = chatClientBuilderProvider;
+        this.rerankClientProvider = rerankClientProvider;
         this.objectMapper = objectMapper;
     }
 
@@ -466,7 +480,9 @@ public class RagEvaluationService {
         if (topScore == null) {
             return false;
         }
-        return rerankApplied ? topScore < 0.13 : topScore < 0.45;
+        DashScopeRerankClient reranker = rerankClientProvider != null ? rerankClientProvider.getIfAvailable() : null;
+        double minRerankScore = reranker != null ? reranker.getMinScore() : 0.13;
+        return rerankApplied ? topScore < minRerankScore : topScore < 0.45;
     }
 
     private String decodeSafely(String value) {

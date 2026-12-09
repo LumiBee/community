@@ -4,7 +4,10 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import co.elastic.clients.elasticsearch.core.search.Hit;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.lumibee.hive.dto.RagCitationDTO;
+import com.lumibee.hive.mapper.RagParentChunkMapper;
+import com.lumibee.hive.model.RagParentChunk;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -50,6 +53,7 @@ public class HybridRagRetriever {
     private static final double DEFAULT_SIMILARITY_THRESHOLD = 0.42;
     private static final int DEFAULT_TOP_K = 5;
     private static final int RERANK_POOL_SIZE = 18;
+    private static final double MMR_LAMBDA = 0.78;
     private static final String DEFAULT_VECTOR_INDEX = "hivelumi_knowledge";
     private static final Pattern TOKEN_PATTERN = Pattern.compile("[a-zA-Z0-9_+#.-]+|[\\u4e00-\\u9fa5]+");
 
@@ -57,10 +61,20 @@ public class HybridRagRetriever {
 
     private final ObjectProvider<QueryRewriter> queryRewriterProvider;
     private final ObjectProvider<DashScopeRerankClient> rerankClientProvider;
+    private final ObjectProvider<QueryRouter> queryRouterProvider;
+    private final ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider;
+    private final ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider;
     private final String vectorIndexName;
 
     public HybridRagRetriever(ObjectProvider<QueryRewriter> queryRewriterProvider) {
-        this(queryRewriterProvider, null, DEFAULT_VECTOR_INDEX);
+        this(queryRewriterProvider, null, DEFAULT_VECTOR_INDEX, null, null, null);
+    }
+
+    public HybridRagRetriever(
+            ObjectProvider<QueryRewriter> queryRewriterProvider,
+            ObjectProvider<DashScopeRerankClient> rerankClientProvider,
+            String vectorIndexName) {
+        this(queryRewriterProvider, rerankClientProvider, vectorIndexName, null, null, null);
     }
 
     @Autowired
@@ -68,9 +82,15 @@ public class HybridRagRetriever {
             ObjectProvider<QueryRewriter> queryRewriterProvider,
             ObjectProvider<DashScopeRerankClient> rerankClientProvider,
             @Value("${spring.ai.vectorstore.elasticsearch.index-name:" + DEFAULT_VECTOR_INDEX + "}")
-            String vectorIndexName) {
+            String vectorIndexName,
+            ObjectProvider<QueryRouter> queryRouterProvider,
+            ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider,
+            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider) {
         this.queryRewriterProvider = queryRewriterProvider;
         this.rerankClientProvider = rerankClientProvider;
+        this.queryRouterProvider = queryRouterProvider;
+        this.parentChunkMapperProvider = parentChunkMapperProvider;
+        this.retrievalCacheServiceProvider = retrievalCacheServiceProvider;
         this.vectorIndexName = (vectorIndexName == null || vectorIndexName.isBlank())
                 ? DEFAULT_VECTOR_INDEX
                 : vectorIndexName;
@@ -83,8 +103,11 @@ public class HybridRagRetriever {
         private String originalQuery;
         private String rewrittenQuery;
         private String mode;
+        private String routeType;
         private int vectorCandidateCount;
         private int bm25CandidateCount;
+        private int parentExpandedCount;
+        private boolean cacheHit;
         private boolean rerankApplied;
         private long latencyMs;
         private List<Document> documents;
@@ -123,6 +146,18 @@ public class HybridRagRetriever {
         long startNanos = System.nanoTime();
         int finalTopK = topK > 0 ? topK : DEFAULT_TOP_K;
         String mode = normalizeMode(requestedMode);
+        boolean hasHistory = recentHistory != null && !recentHistory.isEmpty();
+
+        RagRetrievalCacheService cacheService = (!hasHistory && retrievalCacheServiceProvider != null)
+                ? retrievalCacheServiceProvider.getIfAvailable()
+                : null;
+        if (cacheService != null) {
+            RetrievalResult cached = cacheService.get(userId, fileName, mode, question, finalTopK, startNanos);
+            if (cached != null) {
+                return cached;
+            }
+        }
+
         Filter.Expression filterExpression = buildFilterExpression(userId, fileName);
 
         if ("naive".equals(mode)) {
@@ -133,35 +168,76 @@ public class HybridRagRetriever {
                 builder.filterExpression(filterExpression);
             }
             List<Document> naiveDocs = safeSearch(vectorStore, builder.build());
-            return RetrievalResult.builder()
+            RetrievalResult result = RetrievalResult.builder()
                     .originalQuery(question)
                     .rewrittenQuery(question)
                     .mode(mode)
+                    .routeType("DIRECT")
                     .vectorCandidateCount(naiveDocs.size())
                     .bm25CandidateCount(0)
+                    .parentExpandedCount(0)
+                    .cacheHit(false)
                     .rerankApplied(false)
                     .latencyMs(elapsedMs(startNanos))
                     .documents(naiveDocs)
                     .citations(buildCitations(naiveDocs, null, null))
                     .build();
+            if (cacheService != null) {
+                cacheService.put(userId, fileName, mode, question, finalTopK, result);
+            }
+            return result;
         }
 
         if ("bm25".equals(mode)) {
             List<Document> bm25Docs = searchEsBm25(vectorStore, question, finalTopK, userId, fileName);
-            return RetrievalResult.builder()
+            RetrievalResult result = RetrievalResult.builder()
                     .originalQuery(question)
                     .rewrittenQuery(question)
                     .mode(mode)
+                    .routeType("DIRECT")
                     .vectorCandidateCount(0)
                     .bm25CandidateCount(bm25Docs.size())
+                    .parentExpandedCount(0)
+                    .cacheHit(false)
                     .rerankApplied(false)
                     .latencyMs(elapsedMs(startNanos))
                     .documents(bm25Docs)
                     .citations(buildCitations(bm25Docs, null, null))
                     .build();
+            if (cacheService != null) {
+                cacheService.put(userId, fileName, mode, question, finalTopK, result);
+            }
+            return result;
         }
 
-        boolean useRewrite = "advanced".equals(mode);
+        QueryRouter.RouteType routeType = resolveRouteType(mode, question, fileName, recentHistory);
+        if ("advanced".equals(mode) && routeType == QueryRouter.RouteType.GLOBAL_SUMMARY) {
+            List<Document> globalDocs = retrieveGlobalSummaryParents(userId, fileName, Math.max(finalTopK, 8));
+            if (!globalDocs.isEmpty()) {
+                List<RagCitationDTO> globalCitations = buildCitations(globalDocs, null, null);
+                RetrievalResult globalResult = RetrievalResult.builder()
+                        .originalQuery(question)
+                        .rewrittenQuery(question)
+                        .mode(mode)
+                        .routeType(routeType.name())
+                        .vectorCandidateCount(0)
+                        .bm25CandidateCount(0)
+                        .parentExpandedCount(globalDocs.size())
+                        .cacheHit(false)
+                        .rerankApplied(false)
+                        .latencyMs(elapsedMs(startNanos))
+                        .documents(globalDocs)
+                        .citations(globalCitations)
+                        .build();
+                if (cacheService != null) {
+                    cacheService.put(userId, fileName, mode, question, finalTopK, globalResult);
+                }
+                return globalResult;
+            }
+            routeType = QueryRouter.RouteType.SEMANTIC_COMPLEX;
+        }
+
+        boolean useRewrite = "advanced".equals(mode) && routeType != QueryRouter.RouteType.EXACT_TERM;
         boolean useRerank = "advanced".equals(mode) || "rerank".equals(mode);
         String rewrittenQuery = useRewrite ? rewriteSafely(question, recentHistory) : question;
 
@@ -207,27 +283,36 @@ public class HybridRagRetriever {
         registerRankedCandidates(docByKey, bm25Rank, bm25Candidates);
 
         if (docByKey.isEmpty()) {
-            return RetrievalResult.builder()
+            RetrievalResult emptyResult = RetrievalResult.builder()
                     .originalQuery(question)
                     .rewrittenQuery(rewrittenQuery)
                     .mode(mode)
+                    .routeType(routeType.name())
                     .vectorCandidateCount(0)
                     .bm25CandidateCount(0)
+                    .parentExpandedCount(0)
+                    .cacheHit(false)
                     .rerankApplied(false)
                     .latencyMs(elapsedMs(startNanos))
                     .documents(List.of())
                     .citations(List.of())
                     .build();
+            if (cacheService != null) {
+                cacheService.put(userId, fileName, mode, question, finalTopK, emptyResult);
+            }
+            return emptyResult;
         }
 
+        double bm25Weight = (routeType == QueryRouter.RouteType.EXACT_TERM) ? 1.15 : 0.95;
         Map<String, Double> rrfScoreMap = computeRrfScores(
                 docByKey,
                 primaryRank,
                 secondaryRank,
                 bm25Rank,
-                bm25Query);
+                bm25Query,
+                bm25Weight);
 
-        int rrfLimit = useRerank ? Math.max(finalTopK, RERANK_POOL_SIZE) : finalTopK;
+        int rrfLimit = useRerank ? Math.max(finalTopK * 2, RERANK_POOL_SIZE) : Math.max(finalTopK * 2, 10);
         List<Document> fusedDocs = docByKey.entrySet().stream()
                 .sorted((a, b) -> Double.compare(
                         rrfScoreMap.getOrDefault(b.getKey(), 0.0),
@@ -238,35 +323,46 @@ public class HybridRagRetriever {
 
         boolean rerankApplied = false;
         Map<String, Double> rerankScoreMap = null;
-        List<Document> finalDocs = fusedDocs.stream().limit(finalTopK).toList();
+        List<Document> rankedDocs = fusedDocs;
 
         if (useRerank && rerankClientProvider != null) {
             DashScopeRerankClient reranker = rerankClientProvider.getIfAvailable();
             if (reranker != null && reranker.isAvailable()) {
-                boolean hasHistory = recentHistory != null && !recentHistory.isEmpty();
                 String rerankQuery = (hasHistory && useRewrite && !rewrittenQuery.isBlank()) ? rewrittenQuery : question;
+                int rerankTake = Math.min(fusedDocs.size(), Math.max(finalTopK * 2, 10));
                 DashScopeRerankClient.RerankOutcome outcome = reranker.rerank(
-                        rerankQuery, fusedDocs, finalTopK, !singleDocScoped);
+                        rerankQuery, fusedDocs, rerankTake, !singleDocScoped);
                 if (outcome.isApplied()) {
                     rerankApplied = true;
                     rerankScoreMap = outcome.getScoreByDocKey();
-                    finalDocs = outcome.getDocuments();
+                    rankedDocs = outcome.getDocuments();
                 }
             }
         }
 
+        List<Document> diverseDocs = applyMmrDeduplication(rankedDocs, finalTopK, MMR_LAMBDA);
+        List<RagCitationDTO> childCitations = buildCitations(diverseDocs, rrfScoreMap, rerankScoreMap);
+        ParentHydrationOutcome hydrated = hydrateParentChunks(diverseDocs, childCitations);
+
         int vectorCount = new HashSet<>(primaryRank.keySet()).size() + secondaryRank.size();
-        return RetrievalResult.builder()
+        RetrievalResult finalResult = RetrievalResult.builder()
                 .originalQuery(question)
                 .rewrittenQuery(rewrittenQuery)
                 .mode(mode)
+                .routeType(routeType.name())
                 .vectorCandidateCount(vectorCount)
                 .bm25CandidateCount(bm25Candidates.size())
+                .parentExpandedCount(hydrated.expandedCount())
+                .cacheHit(false)
                 .rerankApplied(rerankApplied)
                 .latencyMs(elapsedMs(startNanos))
-                .documents(finalDocs)
-                .citations(buildCitations(finalDocs, rrfScoreMap, rerankScoreMap))
+                .documents(hydrated.documents())
+                .citations(hydrated.citations())
                 .build();
+        if (cacheService != null) {
+            cacheService.put(userId, fileName, mode, question, finalTopK, finalResult);
+        }
+        return finalResult;
     }
 
     public List<Document> fuseWithRrf(
@@ -304,6 +400,16 @@ public class HybridRagRetriever {
             Map<String, Integer> secondaryVectorRank,
             Map<String, Integer> bm25Rank,
             String queryText) {
+        return computeRrfScores(docByKey, primaryVectorRank, secondaryVectorRank, bm25Rank, queryText, 0.95);
+    }
+
+    private Map<String, Double> computeRrfScores(
+            Map<String, Document> docByKey,
+            Map<String, Integer> primaryVectorRank,
+            Map<String, Integer> secondaryVectorRank,
+            Map<String, Integer> bm25Rank,
+            String queryText,
+            double bm25Weight) {
 
         Set<String> queryTerms = extractTerms(queryText);
         Map<String, Double> lexicalScoreByKey = new HashMap<>();
@@ -339,7 +445,7 @@ public class HybridRagRetriever {
             }
             Integer bRank = bm25Rank != null ? bm25Rank.get(key) : null;
             if (bRank != null) {
-                score += 0.95 / (RRF_K + bRank);
+                score += bm25Weight / (RRF_K + bRank);
             }
             Integer lRank = lexicalRank.get(key);
             if (lRank != null) {
@@ -664,6 +770,233 @@ public class HybridRagRetriever {
                     .build());
         }
         return citations;
+    }
+
+    private QueryRouter.RouteType resolveRouteType(
+            String mode, String question, String fileName, List<String> recentHistory) {
+        if (!"advanced".equals(mode)) {
+            return QueryRouter.RouteType.SEMANTIC_COMPLEX;
+        }
+        QueryRouter router = queryRouterProvider != null ? queryRouterProvider.getIfAvailable() : null;
+        if (router == null) {
+            router = new QueryRouter();
+        }
+        return router.route(question, fileName, recentHistory);
+    }
+
+    private List<Document> retrieveGlobalSummaryParents(Long userId, String fileName, int maxChunks) {
+        RagParentChunkMapper mapper = parentChunkMapperProvider != null
+                ? parentChunkMapperProvider.getIfAvailable()
+                : null;
+        if (mapper == null || userId == null) {
+            return List.of();
+        }
+        try {
+            LambdaQueryWrapper<RagParentChunk> wrapper = new LambdaQueryWrapper<RagParentChunk>()
+                    .eq(RagParentChunk::getUserId, userId);
+            if (fileName != null && !fileName.isBlank()) {
+                wrapper.eq(RagParentChunk::getSourceFilename, fileName);
+            }
+            wrapper.orderByAsc(RagParentChunk::getSourceFilename)
+                    .orderByAsc(RagParentChunk::getChunkOrder)
+                    .last("LIMIT 48");
+            List<RagParentChunk> all = mapper.selectList(wrapper);
+            if (all == null || all.isEmpty()) {
+                return List.of();
+            }
+
+            List<RagParentChunk> sampled = sampleEvenly(all, maxChunks);
+            List<Document> docs = new ArrayList<>(sampled.size());
+            for (RagParentChunk p : sampled) {
+                Map<String, Object> meta = new HashMap<>();
+                meta.put("user_id", String.valueOf(p.getUserId()));
+                meta.put("source_filename", p.getSourceFilename());
+                meta.put("doc_type", p.getDocType());
+                meta.put("parent_key", p.getParentKey());
+                if (p.getSectionTitle() != null) {
+                    meta.put("section_title", p.getSectionTitle());
+                }
+                if (p.getPageNumber() != null) {
+                    meta.put("page_number", p.getPageNumber());
+                }
+                if (p.getArticleId() != null) {
+                    meta.put("article_id", p.getArticleId());
+                }
+                docs.add(Document.builder()
+                        .id(p.getParentKey())
+                        .text(p.getContent())
+                        .metadata(meta)
+                        .score(1.0)
+                        .build());
+            }
+            return docs;
+        } catch (Exception e) {
+            log.debug("全局父级切片读取跳过: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<RagParentChunk> sampleEvenly(List<RagParentChunk> items, int limit) {
+        if (items.size() <= limit) {
+            return items;
+        }
+        List<RagParentChunk> sampled = new ArrayList<>(limit);
+        double step = (double) (items.size() - 1) / Math.max(1, limit - 1);
+        Set<Integer> pickedIdx = new HashSet<>();
+        for (int i = 0; i < limit; i++) {
+            int idx = (int) Math.round(i * step);
+            if (pickedIdx.add(idx)) {
+                sampled.add(items.get(idx));
+            }
+        }
+        return sampled;
+    }
+
+    /**
+     * 基于词法集合 Jaccard 相似度的轻量 MMR（最大边际相关性）去重：
+     * 避免同段落/相邻切片霸占 Top-K，提升结果信息覆盖度。
+     */
+    public List<Document> applyMmrDeduplication(List<Document> rankedDocs, int targetLimit, double lambda) {
+        if (rankedDocs == null || rankedDocs.size() <= 1 || targetLimit <= 1) {
+            return rankedDocs == null ? List.of() : rankedDocs.stream().limit(Math.max(1, targetLimit)).toList();
+        }
+        int limit = Math.min(targetLimit, rankedDocs.size());
+        List<Set<String>> termSets = new ArrayList<>(rankedDocs.size());
+        for (Document doc : rankedDocs) {
+            termSets.add(extractTerms(doc.getText()));
+        }
+
+        List<Integer> remaining = new ArrayList<>();
+        for (int i = 0; i < rankedDocs.size(); i++) {
+            remaining.add(i);
+        }
+
+        List<Document> selected = new ArrayList<>(limit);
+        List<Set<String>> selectedTerms = new ArrayList<>(limit);
+
+        while (selected.size() < limit && !remaining.isEmpty()) {
+            int bestPos = 0;
+            double bestMmr = Double.NEGATIVE_INFINITY;
+            for (int pos = 0; pos < remaining.size(); pos++) {
+                int candidateIdx = remaining.get(pos);
+                double relevance = 1.0 - ((double) candidateIdx / Math.max(1, rankedDocs.size()));
+                double maxSim = 0.0;
+                Set<String> candSet = termSets.get(candidateIdx);
+                for (Set<String> selSet : selectedTerms) {
+                    maxSim = Math.max(maxSim, jaccardSimilarity(candSet, selSet));
+                }
+                double mmrScore = lambda * relevance - (1.0 - lambda) * maxSim;
+                if (mmrScore > bestMmr) {
+                    bestMmr = mmrScore;
+                    bestPos = pos;
+                }
+            }
+            int chosenIdx = remaining.remove(bestPos);
+            selected.add(rankedDocs.get(chosenIdx));
+            selectedTerms.add(termSets.get(chosenIdx));
+        }
+        return selected;
+    }
+
+    private double jaccardSimilarity(Set<String> a, Set<String> b) {
+        if (a.isEmpty() || b.isEmpty()) {
+            return 0.0;
+        }
+        int intersection = 0;
+        Set<String> smaller = a.size() <= b.size() ? a : b;
+        Set<String> larger = a.size() <= b.size() ? b : a;
+        for (String term : smaller) {
+            if (larger.contains(term)) {
+                intersection++;
+            }
+        }
+        int union = a.size() + b.size() - intersection;
+        return union > 0 ? (double) intersection / union : 0.0;
+    }
+
+    private ParentHydrationOutcome hydrateParentChunks(List<Document> childDocs, List<RagCitationDTO> childCitations) {
+        if (childDocs == null || childDocs.isEmpty()) {
+            return new ParentHydrationOutcome(List.of(), List.of(), 0);
+        }
+        RagParentChunkMapper mapper = parentChunkMapperProvider != null
+                ? parentChunkMapperProvider.getIfAvailable()
+                : null;
+        if (mapper == null) {
+            return new ParentHydrationOutcome(childDocs, childCitations, 0);
+        }
+
+        List<String> parentKeys = new ArrayList<>();
+        for (Document doc : childDocs) {
+            Object pk = doc.getMetadata() != null ? doc.getMetadata().get("parent_key") : null;
+            if (pk != null && !String.valueOf(pk).isBlank()) {
+                parentKeys.add(String.valueOf(pk));
+            }
+        }
+        if (parentKeys.isEmpty()) {
+            return new ParentHydrationOutcome(childDocs, childCitations, 0);
+        }
+
+        Map<String, RagParentChunk> parentByKey = new HashMap<>();
+        try {
+            List<RagParentChunk> parents = mapper.selectList(
+                    new LambdaQueryWrapper<RagParentChunk>().in(RagParentChunk::getParentKey, parentKeys));
+            if (parents != null) {
+                for (RagParentChunk p : parents) {
+                    parentByKey.put(p.getParentKey(), p);
+                }
+            }
+        } catch (Exception e) {
+            log.debug("父级切片回溯失败，沿用子切片上下文: {}", e.getMessage());
+            return new ParentHydrationOutcome(childDocs, childCitations, 0);
+        }
+
+        if (parentByKey.isEmpty()) {
+            return new ParentHydrationOutcome(childDocs, childCitations, 0);
+        }
+
+        List<Document> hydratedDocs = new ArrayList<>(childDocs.size());
+        List<RagCitationDTO> dedupedCitations = new ArrayList<>(childCitations.size());
+        Set<String> seenParents = new HashSet<>();
+        int expandedCount = 0;
+
+        for (int i = 0; i < childDocs.size(); i++) {
+            Document child = childDocs.get(i);
+            RagCitationDTO citation = i < childCitations.size() ? childCitations.get(i) : null;
+            Object pkObj = child.getMetadata() != null ? child.getMetadata().get("parent_key") : null;
+            String parentKey = pkObj != null ? String.valueOf(pkObj) : null;
+
+            if (parentKey != null && parentByKey.containsKey(parentKey)) {
+                if (!seenParents.add(parentKey)) {
+                    continue;
+                }
+                RagParentChunk parent = parentByKey.get(parentKey);
+                if (parent.getContent() != null && !parent.getContent().isBlank()) {
+                    hydratedDocs.add(Document.builder()
+                            .id(child.getId())
+                            .text(parent.getContent())
+                            .metadata(child.getMetadata())
+                            .score(child.getScore())
+                            .build());
+                    expandedCount++;
+                } else {
+                    hydratedDocs.add(child);
+                }
+            } else {
+                hydratedDocs.add(child);
+            }
+
+            if (citation != null) {
+                citation.setIndex(dedupedCitations.size() + 1);
+                dedupedCitations.add(citation);
+            }
+        }
+        return new ParentHydrationOutcome(hydratedDocs, dedupedCitations, expandedCount);
+    }
+
+    private record ParentHydrationOutcome(
+            List<Document> documents,
+            List<RagCitationDTO> citations,
+            int expandedCount) {
     }
 
     private Integer parseNullableInt(Object value) {

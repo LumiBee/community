@@ -30,6 +30,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -241,14 +242,17 @@ public class RagController {
                 return;
             }
 
-            Map<String, Object> metaPayload = Map.of(
-                    "mode", session.getMode(),
-                    "rewrittenQuery", session.getRewrittenQuery() != null ? session.getRewrittenQuery() : question,
-                    "hitCount", session.getCitations() != null ? session.getCitations().size() : 0,
-                    "vectorCandidates", session.getVectorCandidateCount(),
-                    "bm25Candidates", session.getBm25CandidateCount(),
-                    "rerankApplied", session.isRerankApplied(),
-                    "latencyMs", session.getRetrievalLatencyMs());
+            Map<String, Object> metaPayload = new LinkedHashMap<>();
+            metaPayload.put("mode", session.getMode());
+            metaPayload.put("routeType", session.getRouteType() != null ? session.getRouteType() : "DIRECT");
+            metaPayload.put("rewrittenQuery", session.getRewrittenQuery() != null ? session.getRewrittenQuery() : question);
+            metaPayload.put("hitCount", session.getCitations() != null ? session.getCitations().size() : 0);
+            metaPayload.put("vectorCandidates", session.getVectorCandidateCount());
+            metaPayload.put("bm25Candidates", session.getBm25CandidateCount());
+            metaPayload.put("parentExpandedCount", session.getParentExpandedCount());
+            metaPayload.put("cacheHit", session.isCacheHit());
+            metaPayload.put("rerankApplied", session.isRerankApplied());
+            metaPayload.put("latencyMs", session.getRetrievalLatencyMs());
             if (!safeSendEvent(emitter, "meta", metaPayload, terminated, cleanup)) {
                 return;
             }

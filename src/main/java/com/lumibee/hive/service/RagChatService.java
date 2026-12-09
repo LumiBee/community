@@ -84,8 +84,11 @@ public class RagChatService {
         private String originalQuery;
         private String rewrittenQuery;
         private String mode;
+        private String routeType;
         private int vectorCandidateCount;
         private int bm25CandidateCount;
+        private int parentExpandedCount;
+        private boolean cacheHit;
         private boolean rerankApplied;
         private long retrievalLatencyMs;
         private List<RagCitationDTO> citations;
@@ -148,8 +151,11 @@ public class RagChatService {
                     .originalQuery(question)
                     .rewrittenQuery(retrieval.getRewrittenQuery())
                     .mode(retrieval.getMode())
+                    .routeType(retrieval.getRouteType())
                     .vectorCandidateCount(retrieval.getVectorCandidateCount())
                     .bm25CandidateCount(retrieval.getBm25CandidateCount())
+                    .parentExpandedCount(retrieval.getParentExpandedCount())
+                    .cacheHit(retrieval.isCacheHit())
                     .rerankApplied(retrieval.isRerankApplied())
                     .retrievalLatencyMs(retrieval.getLatencyMs())
                     .citations(List.of())
@@ -197,8 +203,11 @@ public class RagChatService {
                 .originalQuery(question)
                 .rewrittenQuery(retrieval.getRewrittenQuery())
                 .mode(retrieval.getMode())
+                .routeType(retrieval.getRouteType())
                 .vectorCandidateCount(retrieval.getVectorCandidateCount())
                 .bm25CandidateCount(retrieval.getBm25CandidateCount())
+                .parentExpandedCount(retrieval.getParentExpandedCount())
+                .cacheHit(retrieval.isCacheHit())
                 .rerankApplied(retrieval.isRerankApplied())
                 .retrievalLatencyMs(retrieval.getLatencyMs())
                 .citations(citations)

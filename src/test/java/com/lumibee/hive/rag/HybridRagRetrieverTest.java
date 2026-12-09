@@ -1,5 +1,7 @@
 package com.lumibee.hive.rag;
 
+import com.lumibee.hive.mapper.RagParentChunkMapper;
+import com.lumibee.hive.model.RagParentChunk;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -16,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class HybridRagRetrieverTest {
@@ -186,5 +190,87 @@ class HybridRagRetrieverTest {
         assertTrue(result.isRerankApplied());
         assertTrue(result.getDocuments().isEmpty());
         assertTrue(result.getCitations().isEmpty());
+    }
+
+    @Test
+    void exactTermRouteSkipsRewriterAndHydratesParentChunksWithMmrDeduplication() {
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+
+        RagParentChunk parent = new RagParentChunk();
+        parent.setParentKey("u1:md:p0");
+        parent.setContent("[文档: jvm.md > 类加载器]\n完整的 RestartClassLoader 导致的 ClassCastException 排查与 spring-devtools.properties 解决方案全文。");
+        when(parentMapper.selectList(any())).thenReturn(List.of(parent));
+
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf(rewriter),
+                providerOf((DashScopeRerankClient) null),
+                "hivelumi_knowledge",
+                providerOf(new QueryRouter()),
+                providerOf(parentMapper),
+                providerOf((RagRetrievalCacheService) null));
+
+        Document child1 = new Document("c1", "RestartClassLoader 导致 ClassCastException 异常片段1",
+                Map.of("source_filename", "jvm.md", "parent_key", "u1:md:p0"));
+        Document child2 = new Document("c2", "RestartClassLoader 导致 ClassCastException 异常片段2",
+                Map.of("source_filename", "jvm.md", "parent_key", "u1:md:p0"));
+        Document distinctDoc = new Document("c3", "JVM 双亲委派模型打破场景与线程上下文类加载器详解。",
+                Map.of("source_filename", "classloader.md"));
+
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(child1, child2, distinctDoc));
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "RestartClassLoader ClassCastException", 1L, null, "advanced", List.of(), 3);
+
+        verify(rewriter, never()).rewriteQuery(any());
+        verify(rewriter, never()).rewriteQueryWithHistory(any(), any());
+        assertEquals("EXACT_TERM", result.getRouteType());
+        assertEquals(1, result.getParentExpandedCount());
+        // child1 与 child2 共享同一个 parent_key，回溯后应自动去重合并
+        assertEquals(2, result.getDocuments().size());
+        assertTrue(result.getDocuments().get(0).getText().contains("spring-devtools.properties 解决方案全文"));
+        assertTrue(result.getCitations().get(0).getSnippet().contains("异常片段"));
+    }
+
+    @Test
+    void globalSummaryRouteFetchesOrderedParentChunksWithoutVectorSearch() {
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+        RagParentChunk p0 = new RagParentChunk();
+        p0.setParentKey("u1:pdf:p0");
+        p0.setUserId(1L);
+        p0.setDocType("pdf");
+        p0.setSourceFilename("arch.pdf");
+        p0.setPageNumber(1);
+        p0.setChunkOrder(0);
+        p0.setContent("第一章：系统总体架构与技术选型。");
+
+        RagParentChunk p1 = new RagParentChunk();
+        p1.setParentKey("u1:pdf:p1");
+        p1.setUserId(1L);
+        p1.setDocType("pdf");
+        p1.setSourceFilename("arch.pdf");
+        p1.setPageNumber(8);
+        p1.setChunkOrder(1);
+        p1.setContent("第八章：压测结果与性能优化结论。");
+
+        when(parentMapper.selectList(any())).thenReturn(List.of(p0, p1));
+
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf((QueryRewriter) null),
+                providerOf((DashScopeRerankClient) null),
+                "hivelumi_knowledge",
+                providerOf(new QueryRouter()),
+                providerOf(parentMapper),
+                providerOf((RagRetrievalCacheService) null));
+
+        VectorStore vectorStore = mock(VectorStore.class);
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "请总结这篇文档的核心内容", 1L, "arch.pdf", "advanced", List.of(), 5);
+
+        verify(vectorStore, never()).similaritySearch(any(SearchRequest.class));
+        assertEquals("GLOBAL_SUMMARY", result.getRouteType());
+        assertEquals(2, result.getDocuments().size());
+        assertEquals(2, result.getParentExpandedCount());
     }
 }

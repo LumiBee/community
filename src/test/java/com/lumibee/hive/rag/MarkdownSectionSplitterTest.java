@@ -71,4 +71,42 @@ class MarkdownSectionSplitterTest {
         assertTrue(text.contains("lock.unlock();"));
         assertTrue(text.contains("```"));
     }
+
+    @Test
+    void splitsParentChildWithLinkedParentKeysAndPageNumbers() {
+        String longSection = """
+                # 分布式架构深度解析
+
+                ## 缓存一致性方案
+
+                第一段详细探讨缓存双写一致性的延时双删策略，分析并发写请求在主从复制延迟场景下可能引发的脏读问题，并给出基于 Binlog 订阅的异步补偿流程。
+
+                第二段继续深入介绍分布式锁与版本号控制机制，通过单调递增版本戳防止旧消息覆盖新状态，确保最终一致性窗口可控。
+
+                第三段补充监控告警与降级预案，包含缓存击穿互斥锁与逻辑过期字段的配合使用细节。
+                """;
+
+        MarkdownSectionSplitter splitter = new MarkdownSectionSplitter();
+        MarkdownSectionSplitter.ParentChildResult result = splitter.splitParentChild(
+                "cache.md", longSection, Map.of("doc_type", "markdown"), "u1:md", 1200, 100, 140, 30);
+
+        assertEquals(2, result.parents().size());
+        assertTrue(result.childDocuments().size() > result.parents().size());
+        var parentKeys = result.parents().stream()
+                .map(MarkdownSectionSplitter.ParentChunk::parentKey)
+                .collect(java.util.stream.Collectors.toSet());
+        assertTrue(result.childDocuments().stream()
+                .allMatch(doc -> parentKeys.contains(doc.getMetadata().get("parent_key"))));
+
+        MarkdownSectionSplitter.ParentChildResult pdfResult = splitter.splitPagesParentChild(
+                "guide.pdf",
+                List.of(
+                        new MarkdownSectionSplitter.PageSectionInput(1, "第一页正文内容，介绍基础架构。"),
+                        new MarkdownSectionSplitter.PageSectionInput(2, "第二页正文内容，介绍高可用方案。")),
+                Map.of("doc_type", "pdf"),
+                "u1:pdf");
+        assertEquals(2, pdfResult.parents().size());
+        assertEquals(1, pdfResult.parents().get(0).pageNumber());
+        assertEquals(2, pdfResult.childDocuments().get(1).getMetadata().get("page_number"));
+    }
 }
