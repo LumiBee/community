@@ -200,6 +200,7 @@ public class RagController {
             @RequestParam(value = "fileName", required = false) String fileName,
             @RequestParam(value = "mode", defaultValue = "advanced") String mode,
             @RequestParam(value = "conversationId", required = false) String conversationId,
+            @RequestParam(value = "articleId", required = false) Integer articleId,
             @AuthenticationPrincipal Principal principal) {
 
         SseEmitter emitter = new SseEmitter(300_000L);
@@ -236,7 +237,7 @@ public class RagController {
             safeSendEvent(emitter, "status", Map.of("stage", "retrieving", "message", "正在检索知识库并重排上下文..."), terminated, cleanup);
 
             RagChatService.RagStreamSession session = ragChatService.createRagStreamSession(
-                    question, userId, fileName, mode, conversationId);
+                    question, userId, fileName, mode, conversationId, articleId);
 
             if (terminated.get()) {
                 return;

@@ -116,6 +116,7 @@ public class SecurityConfig {
 
                             // 5. 公开只读 API
                             .requestMatchers(HttpMethod.GET, "/home").permitAll()
+                            .requestMatchers(HttpMethod.GET, "/search", "/search/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/tags/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/articles/**").permitAll()
                             .requestMatchers(HttpMethod.GET, "/article/**").permitAll()

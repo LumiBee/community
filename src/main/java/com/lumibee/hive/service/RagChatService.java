@@ -1,7 +1,11 @@
 package com.lumibee.hive.service;
 
 import com.lumibee.hive.dto.RagCitationDTO;
+import com.lumibee.hive.mapper.ArticleMapper;
+import com.lumibee.hive.model.Article;
 import com.lumibee.hive.rag.HybridRagRetriever;
+import com.lumibee.hive.rag.MarkdownSectionSplitter;
+import com.lumibee.hive.rag.QueryRouter;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -22,10 +26,13 @@ import reactor.core.publisher.Flux;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 @Service
 @Log4j2
@@ -38,6 +45,8 @@ public class RagChatService {
     private final ObjectProvider<VectorStore> vectorStoreProvider;
     private final HybridRagRetriever hybridRagRetriever;
     private final ObjectProvider<RagConversationService> conversationServiceProvider;
+    private final ObjectProvider<ArticleMapper> articleMapperProvider;
+    private final ObjectProvider<MarkdownSectionSplitter> markdownSplitterProvider;
 
     private final Map<String, Deque<RagConversationService.ChatTurn>> fallbackStore = Collections.synchronizedMap(
             new LinkedHashMap<>(64, 0.75f, true) {
@@ -62,7 +71,15 @@ public class RagChatService {
             ChatClient.Builder chatClientBuilder,
             ObjectProvider<VectorStore> vectorStoreProvider,
             HybridRagRetriever hybridRagRetriever) {
-        this(chatClientBuilder, vectorStoreProvider, hybridRagRetriever, null);
+        this(chatClientBuilder, vectorStoreProvider, hybridRagRetriever, null, null, null);
+    }
+
+    public RagChatService(
+            ChatClient.Builder chatClientBuilder,
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            HybridRagRetriever hybridRagRetriever,
+            ObjectProvider<RagConversationService> conversationServiceProvider) {
+        this(chatClientBuilder, vectorStoreProvider, hybridRagRetriever, conversationServiceProvider, null, null);
     }
 
     @Autowired
@@ -70,11 +87,15 @@ public class RagChatService {
             ChatClient.Builder chatClientBuilder,
             ObjectProvider<VectorStore> vectorStoreProvider,
             HybridRagRetriever hybridRagRetriever,
-            ObjectProvider<RagConversationService> conversationServiceProvider) {
+            ObjectProvider<RagConversationService> conversationServiceProvider,
+            ObjectProvider<ArticleMapper> articleMapperProvider,
+            ObjectProvider<MarkdownSectionSplitter> markdownSplitterProvider) {
         this.chatClient = chatClientBuilder.build();
         this.vectorStoreProvider = vectorStoreProvider;
         this.hybridRagRetriever = hybridRagRetriever;
         this.conversationServiceProvider = conversationServiceProvider;
+        this.articleMapperProvider = articleMapperProvider;
+        this.markdownSplitterProvider = markdownSplitterProvider;
     }
 
     @Data
@@ -109,40 +130,57 @@ public class RagChatService {
         return createRagStreamSession(question, userId, fileName, requestedMode, null);
     }
 
-    /**
-     * 执行多轮上下文感知的 RAG 检索（bm25 / naive / hybrid / rerank / advanced）并构建流式会话。
-     */
     public RagStreamSession createRagStreamSession(
             String question, Long userId, String fileName, String requestedMode, String conversationId) {
+        return createRagStreamSession(question, userId, fileName, requestedMode, conversationId, null);
+    }
+
+    /**
+     * 执行多轮上下文感知的 RAG 检索（bm25 / naive / hybrid / rerank / advanced），
+     * 支持按 articleId 直接进入站内文章伴读模式（自动回退至文章原文结构化切片）。
+     */
+    public RagStreamSession createRagStreamSession(
+            String question,
+            Long userId,
+            String fileName,
+            String requestedMode,
+            String conversationId,
+            Integer articleId) {
 
         String mode = (requestedMode == null || requestedMode.isBlank()) ? "advanced" : requestedMode.trim().toLowerCase();
-        VectorStore vectorStore;
-        try {
-            vectorStore = vectorStoreProvider.getIfAvailable();
-        } catch (Exception e) {
-            log.warn("Elasticsearch 向量库不可用，RAG 问答降级返回提示: {}", e.getMessage());
-            return degradedSession(question, mode,
-                    "知识库检索服务（Elasticsearch）当前未启动，请先启动 Elasticsearch 后再使用知识库问答。");
-        }
-        if (vectorStore == null) {
-            return degradedSession(question, mode,
-                    "知识库检索服务（Elasticsearch）当前未配置或未启动。");
-        }
-
         String sessionKey = buildSessionKey(userId, conversationId);
         List<RagConversationService.ChatTurn> recentTurns = snapshotTurns(sessionKey);
         List<String> historyStrings = recentTurns.stream()
                 .map(t -> "用户: " + t.getUserQuestion() + "\n助手: " + summarizeTurnAnswer(t.getAssistantAnswer()))
                 .toList();
 
-        HybridRagRetriever.RetrievalResult retrieval;
-        try {
-            retrieval = hybridRagRetriever.retrieve(
-                    vectorStore, question, userId, fileName, mode, historyStrings, 5);
-        } catch (Exception e) {
-            log.warn("Elasticsearch 检索失败: {}", e.getMessage());
-            return degradedSession(question, mode,
-                    "知识库检索失败（Elasticsearch 连接异常），请检查服务状态后重试。");
+        HybridRagRetriever.RetrievalResult retrieval = null;
+        if (articleId != null) {
+            retrieval = retrieveArticleCompanion(question, userId, articleId, mode, historyStrings);
+        }
+
+        if (retrieval == null) {
+            VectorStore vectorStore;
+            try {
+                vectorStore = vectorStoreProvider.getIfAvailable();
+            } catch (Exception e) {
+                log.warn("Elasticsearch 向量库不可用，RAG 问答降级返回提示: {}", e.getMessage());
+                return degradedSession(question, mode,
+                        "知识库检索服务（Elasticsearch）当前未启动，请先启动 Elasticsearch 后再使用知识库问答。");
+            }
+            if (vectorStore == null) {
+                return degradedSession(question, mode,
+                        "知识库检索服务（Elasticsearch）当前未配置或未启动。");
+            }
+
+            try {
+                retrieval = hybridRagRetriever.retrieve(
+                        vectorStore, question, userId, fileName, mode, historyStrings, 5);
+            } catch (Exception e) {
+                log.warn("Elasticsearch 检索失败: {}", e.getMessage());
+                return degradedSession(question, mode,
+                        "知识库检索失败（Elasticsearch 连接异常），请检查服务状态后重试。");
+            }
         }
 
         List<Document> docs = retrieval.getDocuments();
@@ -189,13 +227,14 @@ public class RagChatService {
         }
         promptMessages.add(new UserMessage(question));
 
+        final String finalRewrittenQuery = retrieval.getRewrittenQuery();
         StringBuilder answerBuffer = new StringBuilder();
         Flux<String> answerStream = chatClient.prompt(new Prompt(promptMessages)).stream().content()
                 .doOnNext(answerBuffer::append)
                 .doOnComplete(() -> {
                     if (sessionKey != null && !answerBuffer.isEmpty()) {
                         appendTurn(userId, conversationId, question, answerBuffer.toString(),
-                                retrieval.getRewrittenQuery(), citations);
+                                finalRewrittenQuery, citations);
                     }
                 });
 
@@ -294,6 +333,114 @@ public class RagChatService {
                 .mode(mode)
                 .citations(List.of())
                 .answerStream(Flux.just(message))
+                .build();
+    }
+
+    private HybridRagRetriever.RetrievalResult retrieveArticleCompanion(
+            String question,
+            Long userId,
+            Integer articleId,
+            String mode,
+            List<String> historyStrings) {
+        long startNanos = System.nanoTime();
+        ArticleMapper mapper = articleMapperProvider != null ? articleMapperProvider.getIfAvailable() : null;
+        if (mapper == null) {
+            return null;
+        }
+        Article article = mapper.selectById(articleId);
+        if (article == null || (article.getDeleted() != null && article.getDeleted() != 0)) {
+            return null;
+        }
+        if (article.getStatus() != Article.ArticleStatus.published && !Objects.equals(article.getUserId(), userId)) {
+            return null;
+        }
+        if (article.getContent() == null || article.getContent().isBlank()) {
+            return null;
+        }
+
+        String title = (article.getTitle() != null && !article.getTitle().isBlank())
+                ? article.getTitle().trim()
+                : "文章 #" + articleId;
+
+        VectorStore vectorStore = null;
+        try {
+            vectorStore = vectorStoreProvider != null ? vectorStoreProvider.getIfAvailable() : null;
+        } catch (Exception ignored) {
+            // fallback to in-memory article splitting
+        }
+        if (vectorStore != null && Objects.equals(article.getUserId(), userId)) {
+            try {
+                HybridRagRetriever.RetrievalResult esResult = hybridRagRetriever.retrieve(
+                        vectorStore, question, userId, title, mode, historyStrings, 5);
+                if (esResult != null && esResult.getDocuments() != null && !esResult.getDocuments().isEmpty()) {
+                    return esResult;
+                }
+            } catch (Exception ignored) {
+                // fallback to direct article content
+            }
+        }
+
+        MarkdownSectionSplitter splitter = markdownSplitterProvider != null
+                ? markdownSplitterProvider.getIfAvailable()
+                : null;
+        if (splitter == null) {
+            splitter = new MarkdownSectionSplitter();
+        }
+
+        String fullText = "# " + title + "\n\n" + article.getContent();
+        List<Document> sections = splitter.split(title, fullText, Map.of(
+                "source_filename", title,
+                "doc_type", "article",
+                "article_id", articleId));
+        if (sections.isEmpty()) {
+            return null;
+        }
+
+        QueryRouter.RouteType routeType = new QueryRouter().route(question, title, historyStrings);
+        List<Document> selected;
+        if (routeType == QueryRouter.RouteType.GLOBAL_SUMMARY || sections.size() <= 5) {
+            selected = sections.stream().limit(6).toList();
+        } else {
+            Set<String> queryTerms = hybridRagRetriever.extractTerms(question);
+            List<Document> ranked = new ArrayList<>(sections);
+            ranked.sort(Comparator.comparingDouble(
+                    (Document d) -> hybridRagRetriever.computeLexicalScore(d.getText(), queryTerms)).reversed());
+            selected = ranked.stream().limit(5).toList();
+        }
+
+        List<RagCitationDTO> citations = new ArrayList<>(selected.size());
+        for (int i = 0; i < selected.size(); i++) {
+            Document doc = selected.get(i);
+            String sectionTitle = doc.getMetadata().get("section_title") != null
+                    ? String.valueOf(doc.getMetadata().get("section_title"))
+                    : null;
+            String rawText = doc.getText() != null ? doc.getText().replaceAll("\\s+", " ").trim() : "";
+            String snippet = rawText.length() > 180 ? rawText.substring(0, 180) + "..." : rawText;
+            citations.add(RagCitationDTO.builder()
+                    .index(i + 1)
+                    .sourceName(title)
+                    .docType("article")
+                    .sectionTitle(sectionTitle)
+                    .articleId(articleId)
+                    .score(1.0)
+                    .snippet(snippet)
+                    .build());
+        }
+
+        long latencyMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
+        return HybridRagRetriever.RetrievalResult.builder()
+                .originalQuery(question)
+                .rewrittenQuery(question)
+                .mode(mode)
+                .routeType("ARTICLE_COMPANION")
+                .vectorCandidateCount(0)
+                .bm25CandidateCount(sections.size())
+                .parentExpandedCount(0)
+                .cacheHit(false)
+                .rerankApplied(false)
+                .latencyMs(latencyMs)
+                .documents(selected)
+                .citations(citations)
                 .build();
     }
 }

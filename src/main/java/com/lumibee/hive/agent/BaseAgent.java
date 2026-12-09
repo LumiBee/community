@@ -1,6 +1,8 @@
 package com.lumibee.hive.agent;
 
 import cn.hutool.core.util.StrUtil;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lumibee.hive.tools.AgentUserContext;
 import lombok.Data;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.chat.client.ChatClient;
@@ -11,15 +13,22 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 @Data
 @Log4j2
 public abstract class BaseAgent {
 
     private static final ExecutorService AGENT_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
+    private static final ObjectMapper EVENT_MAPPER = new ObjectMapper();
+
+    public record AgentEvent(String type, Object payload) {
+    }
 
     private String name;
     private String systemPrompt;
@@ -32,45 +41,82 @@ public abstract class BaseAgent {
     private int duplicateThreshold = 2;
 
     public SseEmitter runStream(String userPrompt) {
+        return runStream(userPrompt, null);
+    }
+
+    public SseEmitter runStream(String userPrompt, Long userId) {
         SseEmitter emitter = new SseEmitter(5 * 60 * 1000L);
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+
+        Runnable cancelCallback = () -> {
+            cancelled.set(true);
+            if (this.state == AgentState.RUNNING) {
+                this.state = AgentState.FINISHED;
+            }
+        };
+
+        emitter.onTimeout(() -> {
+            cancelCallback.run();
+            this.cleanup();
+            log.warn("Agent SSE connection timed out.");
+        });
+
+        emitter.onCompletion(() -> {
+            cancelCallback.run();
+            this.cleanup();
+            log.info("Agent SSE connection completed.");
+        });
+
+        emitter.onError(ex -> {
+            cancelCallback.run();
+            this.cleanup();
+        });
 
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
         CompletableFuture.runAsync(() -> {
             ClassLoader originalClassLoader = Thread.currentThread().getContextClassLoader();
             Thread.currentThread().setContextClassLoader(contextClassLoader);
+            AgentUserContext.setCurrentUserId(userId);
             try {
                 if (this.state != AgentState.IDLE) {
-                    emitter.send("错误，无法从状态运行代理：" + this.state);
-                    emitter.complete();
+                    emitEvent(emitter, "delta", Map.of("text", "错误，无法从状态运行代理：" + this.state), cancelled);
+                    safeComplete(emitter);
                     return;
                 }
                 if (StrUtil.isBlank(userPrompt)) {
-                    emitter.send("错误，无法使用空提示运行代理");
-                    emitter.complete();
+                    emitEvent(emitter, "delta", Map.of("text", "错误，无法使用空提示运行代理"), cancelled);
+                    safeComplete(emitter);
                     return;
                 }
 
                 this.state = AgentState.RUNNING;
                 messageList.add(new UserMessage(userPrompt));
 
+                Consumer<AgentEvent> eventSink = event -> {
+                    if (event != null && !cancelled.get()) {
+                        emitEvent(emitter, event.type(), event.payload(), cancelled);
+                    }
+                };
+
                 try {
-                    for (int i = 0; i < maxSteps && state == AgentState.RUNNING; i++) {
+                    for (int i = 0; i < maxSteps && state == AgentState.RUNNING && !cancelled.get(); i++) {
                         int stepNumber = i + 1;
                         currentStep = stepNumber;
                         log.info("Executing step {}/{}", stepNumber, maxSteps);
+                        emitEvent(emitter, "status",
+                                Map.of("step", stepNumber, "stage", "thinking", "message", "正在思考第 " + stepNumber + " 步..."),
+                                cancelled);
 
-                        String stepResult = step();
+                        boolean streamedTextInStep = stepStream(eventSink, cancelled);
 
                         if (state == AgentState.RUNNING && isStuck()) {
                             handleStuckState();
                         }
 
-                        if (StrUtil.isNotBlank(stepResult)) {
-                            // 直接答复（已结束）时只输出干净正文；中间工具调用步骤仅简要输出结构化结果
-                            if (state == AgentState.FINISHED || state == AgentState.ERROR) {
-                                emitter.send(stepResult);
-                            } else {
-                                emitter.send("步骤 " + stepNumber + " 结果: " + stepResult + "\n");
+                        if (!streamedTextInStep && (state == AgentState.FINISHED || state == AgentState.ERROR)) {
+                            String fallbackText = getFallbackFinalText();
+                            if (StrUtil.isNotBlank(fallbackText)) {
+                                emitEvent(emitter, "delta", Map.of("text", fallbackText), cancelled);
                             }
                         }
                     }
@@ -78,45 +124,70 @@ public abstract class BaseAgent {
                     if (state == AgentState.RUNNING && currentStep >= maxSteps) {
                         this.state = AgentState.FINISHED;
                     }
-                    emitter.complete();
+                    safeComplete(emitter);
                 } catch (Exception e) {
                     this.state = AgentState.ERROR;
                     log.error("智能体执行步骤时出错: {}", e.getMessage(), e);
-                    try {
-                        emitter.send("执行步骤时出错: " + e.getMessage());
-                        emitter.complete();
-                    } catch (Exception ex) {
-                        emitter.completeWithError(ex);
-                    }
+                    emitEvent(emitter, "delta", Map.of("text", "执行步骤时出错: " + e.getMessage()), cancelled);
+                    safeComplete(emitter);
                 } finally {
                     cleanup();
                 }
 
             } catch (Exception e) {
-                emitter.completeWithError(e);
+                try {
+                    emitter.completeWithError(e);
+                } catch (Exception ignored) {
+                    // ignore
+                }
             } finally {
+                AgentUserContext.clear();
                 Thread.currentThread().setContextClassLoader(originalClassLoader);
             }
         }, AGENT_EXECUTOR);
-
-        emitter.onTimeout(() -> {
-            this.state = AgentState.ERROR;
-            this.cleanup();
-            log.warn("SSE connection timed out.");
-        });
-
-        emitter.onCompletion(() -> {
-            if (this.state == AgentState.RUNNING) {
-                this.state = AgentState.FINISHED;
-            }
-            this.cleanup();
-            log.info("SSE connection completed.");
-        });
 
         return emitter;
     }
 
     public abstract String step();
+
+    protected boolean stepStream(Consumer<AgentEvent> eventSink, AtomicBoolean cancelled) {
+        String stepResult = step();
+        if (StrUtil.isNotBlank(stepResult)) {
+            if (state == AgentState.FINISHED || state == AgentState.ERROR) {
+                eventSink.accept(new AgentEvent("delta", Map.of("text", stepResult)));
+                return true;
+            }
+            eventSink.accept(new AgentEvent("status",
+                    Map.of("step", currentStep, "stage", "acting", "message", stepResult)));
+        }
+        return false;
+    }
+
+    protected String getFallbackFinalText() {
+        return "";
+    }
+
+    private void emitEvent(SseEmitter emitter, String eventName, Object payload, AtomicBoolean cancelled) {
+        if (cancelled.get()) {
+            return;
+        }
+        try {
+            String json = EVENT_MAPPER.writeValueAsString(payload);
+            emitter.send(SseEmitter.event().name(eventName).data(json));
+        } catch (Exception e) {
+            cancelled.set(true);
+            log.debug("Agent SSE 发送中断（客户端可能已关闭连接）: {}", e.getMessage());
+        }
+    }
+
+    private void safeComplete(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (Exception ignored) {
+            // already completed
+        }
+    }
 
     protected void cleanup() {
         this.state = AgentState.IDLE;

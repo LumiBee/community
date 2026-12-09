@@ -72,7 +72,7 @@ class RagControllerStreamTest {
                 .answerStream(longStream)
                 .build();
 
-        when(ragChatService.createRagStreamSession(any(), any(), any(), any(), any()))
+        when(ragChatService.createRagStreamSession(any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
                     Thread.sleep(60); // 模拟检索耗时，验证 controller 线程不阻塞
                     return session;
@@ -82,7 +82,7 @@ class RagControllerStreamTest {
                 kbService, ragChatService, evalService, userService, new ObjectMapper(), providerOf(convService));
 
         long startNanos = System.nanoTime();
-        SseEmitter emitter = controller.streamChat("test", null, "advanced", "conv-1", principal);
+        SseEmitter emitter = controller.streamChat("test", null, "advanced", "conv-1", null, principal);
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
 
         assertNotNull(emitter);

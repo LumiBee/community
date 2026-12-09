@@ -11,6 +11,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.lumibee.hive.agent.BeeManus;
 import com.lumibee.hive.agent.JavaApp;
+import com.lumibee.hive.model.User;
+import com.lumibee.hive.service.UserService;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import java.security.Principal;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -32,6 +36,9 @@ public class AiAgentController {
 
     @Autowired
     private ChatModel chatModel;
+
+    @Autowired(required = false)
+    private UserService userService;
 
     @GetMapping("/java_guider/chat/sync")
     @Operation(summary = "Java指导同步对话", description = "与Java指导AI进行同步对话")
@@ -61,8 +68,11 @@ public class AiAgentController {
             @ApiResponse(responseCode = "200", description = "对话成功")
     })
     public SseEmitter doChatWithManus(
-            @Parameter(description = "对话消息") String message) {
+            @Parameter(description = "对话消息") String message,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService != null ? userService.getCurrentUserFromPrincipal(principal) : null;
+        Long userId = currentUser != null ? currentUser.getId() : null;
         BeeManus beeManus = new BeeManus(allTools, chatModel);
-        return beeManus.runStream(message);
+        return beeManus.runStream(message, userId);
     }
 }

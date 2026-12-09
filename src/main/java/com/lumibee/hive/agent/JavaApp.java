@@ -1,11 +1,12 @@
 package com.lumibee.hive.agent;
 
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor;
+import org.springframework.ai.chat.memory.ChatMemory;
 import org.springframework.ai.chat.memory.MessageWindowChatMemory;
 import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Component;
 
@@ -19,7 +20,6 @@ import reactor.core.publisher.Flux;
 import java.time.Duration;
 
 @Component
-@ConditionalOnProperty(name = "baidu.translate.app-id")
 @Log4j2
 public class JavaApp {
 
@@ -28,20 +28,10 @@ public class JavaApp {
     private final MessageWindowChatMemory messageWindowChatMemory;
     private final QueryRewriter queryRewriter;
 
-    @Value("${baidu.translate.app-id}")
-    private String APP_ID;
-    @Value("${baidu.translate.security-key}")
-    private String SECURITY_KEY;
-
     @jakarta.annotation.Resource
     private ToolCallback[] allTools;
 
-    /**
-     * LoveApp的构造函数，通过Spring进行依赖注入。
-     * 所有的依赖都通过构造函数参数传入，确保 final 字段被正确初始化。
-     */
     public JavaApp(ChatClient.Builder builder,
-            // MysqlChatMemoryRepository mysqlChatMemoryRepository,
             QueryRewriter queryRewriter,
             @Value("classpath:/prompts/java-guider.st") Resource javaPromptResource) {
 
@@ -49,52 +39,37 @@ public class JavaApp {
         this.queryRewriter = queryRewriter;
 
         this.messageWindowChatMemory = MessageWindowChatMemory.builder()
-                // .chatMemoryRepository(mysqlChatMemoryRepository)
-                .maxMessages(100)
+                .maxMessages(40)
                 .build();
 
         this.chatClient = builder
-                .defaultAdvisors(new MyLoggerAdvisor())
+                .defaultAdvisors(
+                        MessageChatMemoryAdvisor.builder(messageWindowChatMemory).build(),
+                        new MyLoggerAdvisor())
                 .build();
     }
 
     public String doChatWithRag(String message, String conversationId) {
         log.info("JavaApp.doChatWithRag: message={}, conversationId={}", message, conversationId);
+        String safeConvId = (conversationId != null && !conversationId.isBlank())
+                ? conversationId.trim()
+                : ChatMemory.DEFAULT_CONVERSATION_ID;
         try {
-            // 暂时禁用QueryRewriter，直接使用原始消息避免字体错误
-            String translatedMessage = message;
-            log.info("Using original message: {}", translatedMessage);
-
-            // 使用流式处理，收集所有结果
             StringBuilder result = new StringBuilder();
+            chatClient.prompt(javaPromptTemplate.create())
+                    .user(message)
+                    .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, safeConvId))
+                    .stream()
+                    .content()
+                    .doOnNext(result::append)
+                    .doOnError(error -> log.error("AI响应错误: {}", error.getMessage(), error))
+                    .blockLast(Duration.ofMinutes(5));
 
-            try {
-                chatClient.prompt(javaPromptTemplate.create())
-                        .user(translatedMessage)
-                        .advisors(a -> a.param("conversationId", conversationId))
-                        .stream()
-                        .content()
-                        .doOnNext(chunk -> {
-                            result.append(chunk);
-                            log.debug("收到AI响应片段: {}", chunk);
-                        })
-                        .doOnComplete(() -> log.info("AI响应完成"))
-                        .doOnError(error -> log.error("AI响应错误: {}", error.getMessage(), error))
-                        .blockLast(Duration.ofMinutes(5)); // 5分钟超时，给足够时间生成完整内容
-
-                String finalResult = result.toString();
-                if (finalResult.isEmpty()) {
-                    log.warn("AI响应为空");
-                    return "抱歉，AI助手暂时无法响应，请稍后再试。";
-                }
-
-                log.info("AI响应成功，长度: {}", finalResult.length());
-                return finalResult;
-
-            } catch (Exception aiError) {
-                log.error("AI调用失败: {}", aiError.getMessage(), aiError);
+            String finalResult = result.toString();
+            if (finalResult.isEmpty()) {
                 return "抱歉，AI助手暂时无法响应，请稍后再试。";
             }
+            return finalResult;
         } catch (Exception e) {
             log.error("Java指导对话失败: {}", e.getMessage(), e);
             return "抱歉，AI助手暂时无法响应，请稍后再试。";
@@ -103,15 +78,18 @@ public class JavaApp {
 
     public Flux<String> doChatWithStream(String message, String conversationId) {
         log.info("JavaApp.doChatWithStream: message={}, conversationId={}", message, conversationId);
+        String safeConvId = (conversationId != null && !conversationId.isBlank())
+                ? conversationId.trim()
+                : ChatMemory.DEFAULT_CONVERSATION_ID;
         return chatClient.prompt(javaPromptTemplate.create())
                 .user(message)
-                .advisors(a -> a.param("conversationId", conversationId))
+                .advisors(a -> a.param(ChatMemory.CONVERSATION_ID, safeConvId))
                 .stream()
                 .content();
     }
 
     public SseEmitter doChatStream(String message, String conversationId) {
-        SseEmitter emitter = new SseEmitter(300000L); // 5 minutes timeout
+        SseEmitter emitter = new SseEmitter(300000L);
 
         doChatWithStream(message, conversationId)
                 .subscribe(
