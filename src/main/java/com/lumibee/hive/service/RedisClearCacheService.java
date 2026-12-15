@@ -6,9 +6,11 @@ import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cache.CacheManager;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
+import com.lumibee.hive.cache.TwoLevelCacheManager;
 import com.lumibee.hive.mapper.TagMapper;
 import com.lumibee.hive.model.Article;
 import com.lumibee.hive.model.Tag;
@@ -28,6 +30,9 @@ public class RedisClearCacheService {
 
     @Autowired
     private RedisMonitoringService redisMonitoringService;
+
+    @Autowired(required = false)
+    private CacheManager cacheManager;
 
     @Value("${spring.cache.redis.key-prefix:}")
     private String keyPrefix;
@@ -241,6 +246,11 @@ public class RedisClearCacheService {
             clearAllArticleListCaches();
             clearAllTagListCaches();
 
+            if (cacheManager instanceof TwoLevelCacheManager twoLevel) {
+                twoLevel.clearAllLocalCaches();
+                twoLevel.publishEviction("*", "*");
+            }
+
             log.info("所有缓存清除完成");
         } catch (Exception e) {
             log.error("清除所有缓存时发生错误: {}", e.getMessage(), e);
@@ -261,6 +271,14 @@ public class RedisClearCacheService {
                 log.info("已删除缓存数据");
             } else {
                 log.info("没有找到任何缓存数据");
+            }
+
+            if (cacheManager instanceof TwoLevelCacheManager twoLevel) {
+                String stripped = pattern;
+                if (keyPrefix != null && !keyPrefix.isEmpty() && stripped != null && stripped.startsWith(keyPrefix)) {
+                    stripped = stripped.substring(keyPrefix.length());
+                }
+                twoLevel.evictLocalByRedisPattern(stripped);
             }
         } catch (Exception e) {
             log.error("清除缓存数据时发生错误: {}", e.getMessage(), e);

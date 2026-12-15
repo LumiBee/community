@@ -10,6 +10,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
@@ -97,5 +98,26 @@ class CacheBreakdownProtectionServiceTest {
 
         assertNull(result);
         verify(valueOps).set(eq("null:articles:ghost"), eq("null"), eq(60L), eq(TimeUnit.SECONDS));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void customTtlWritesDirectlyToRedisWithSpecifiedDuration() {
+        Cache cache = mock(Cache.class);
+        ValueOperations<String, Object> valueOps = mock(ValueOperations.class);
+        when(cacheManager.getCache("articles::detail")).thenReturn(cache);
+        when(cache.get("slug-ttl", Object.class)).thenReturn(null);
+        when(redisTemplate.hasKey("null:articles::detail:slug-ttl")).thenReturn(false);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(distributedLockUtil.executeWithLock(
+                eq("lock:cache:articles::detail:slug-ttl"), any(Supplier.class), anyLong(), anyLong()))
+                .thenAnswer(inv -> ((Supplier<?>) inv.getArgument(1)).get());
+
+        Duration customTtl = Duration.ofMinutes(15);
+        String result = protectionService.getWithBreakdownProtection(
+                "articles::detail", "slug-ttl", () -> "fresh-with-ttl", customTtl);
+
+        assertEquals("fresh-with-ttl", result);
+        verify(valueOps).set("hive::articles::detail::slug-ttl", "fresh-with-ttl", customTtl);
     }
 }

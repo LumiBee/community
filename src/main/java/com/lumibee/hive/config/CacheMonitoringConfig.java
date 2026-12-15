@@ -10,6 +10,8 @@ import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
 
+import com.lumibee.hive.utils.RedisScanUtil;
+
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -100,8 +102,8 @@ public class CacheMonitoringConfig {
                 meterRegistry.gauge("redis.memory.max", Long.parseLong(maxMemory));
             }
 
-            // 监控缓存键数量
-            Set<String> keys = redisTemplate.keys("hive::*");
+            // 使用非阻塞 SCAN 统计缓存键数量，避免 KEYS 阻塞 Redis 主线程
+            Set<String> keys = RedisScanUtil.scanKeys(redisTemplate, "hive::*");
             meterRegistry.gauge("cache.keys.count", keys != null ? keys.size() : 0);
 
         } catch (Exception e) {

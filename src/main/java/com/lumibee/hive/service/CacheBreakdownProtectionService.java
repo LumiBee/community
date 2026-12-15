@@ -6,9 +6,11 @@ import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.cache.support.NoOpCacheManager;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
 
+import com.lumibee.hive.cache.TwoLevelCache;
 import com.lumibee.hive.utils.DistributedLockUtil;
 
 import lombok.extern.log4j.Log4j2;
@@ -70,6 +72,15 @@ public class CacheBreakdownProtectionService {
      * @return 缓存数据
      */
     public <T> T getWithBreakdownProtection(String cacheName, String key, DataLoader<T> dataLoader, Duration ttl) {
+        if (cacheManager instanceof NoOpCacheManager) {
+            try {
+                return dataLoader.load();
+            } catch (Exception e) {
+                log.error("无缓存模式加载数据失败: cacheName={}, key={}", cacheName, key, e);
+                throw new RuntimeException("数据加载失败", e);
+            }
+        }
+
         // 1. 尝试从Spring Cache获取
         T cachedData = getFromSpringCache(cacheName, key);
         if (cachedData != null) {
@@ -100,8 +111,16 @@ public class CacheBreakdownProtectionService {
                 T data = dataLoader.load();
                 
                 if (data != null) {
-                    // 5. 使用Spring Cache存入缓存，保持原有格式
-                    putToSpringCache(cacheName, key, data);
+                    if (ttl != null && !ttl.isZero() && !ttl.isNegative()) {
+                        String redisKey = "hive::" + cacheName + "::" + key;
+                        redisTemplate.opsForValue().set(redisKey, data, ttl);
+                        if (cacheManager != null && cacheManager.getCache(cacheName) instanceof TwoLevelCache twoLevel) {
+                            twoLevel.putLocal(key, data);
+                        }
+                    } else {
+                        // 使用Spring Cache存入缓存，保持默认分层TTL策略
+                        putToSpringCache(cacheName, key, data);
+                    }
                     log.debug("数据加载并缓存成功: cacheName={}, key={}", cacheName, key);
                     return data;
                 } else {
@@ -146,21 +165,6 @@ public class CacheBreakdownProtectionService {
         } catch (Exception e) {
             log.warn("存入Spring Cache失败: cacheName={}, key={}", cacheName, key, e);
         }
-    }
-
-    /**
-     * 从缓存获取数据（兼容方法）
-     */
-    @SuppressWarnings("unchecked")
-    private <T> T getFromCache(String cacheName, String key) {
-        return getFromSpringCache(cacheName, key);
-    }
-
-    /**
-     * 将数据存入缓存（兼容方法）
-     */
-    private <T> void putToCache(String cacheName, String key, T data, Duration ttl) {
-        putToSpringCache(cacheName, key, data);
     }
 
     /**
