@@ -273,4 +273,52 @@ class HybridRagRetrieverTest {
         assertEquals(2, result.getDocuments().size());
         assertEquals(2, result.getParentExpandedCount());
     }
+
+    @Test
+    void bypassCacheSkipsReadAndWriteWhileDeduplicatingVectorCount() {
+        RagRetrievalCacheService cacheService = mock(RagRetrievalCacheService.class);
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf((QueryRewriter) null),
+                providerOf((DashScopeRerankClient) null),
+                "hivelumi_knowledge",
+                providerOf(new QueryRouter()),
+                providerOf((RagParentChunkMapper) null),
+                providerOf(cacheService));
+
+        Document d1 = new Document("d1", "Spring Boot 自动装配与条件注解机制详解。", Map.of("source_filename", "boot.md"));
+        Document d2 = new Document("d2", "Elasticsearch 倒排索引与向量混合检索实践。", Map.of("source_filename", "es.md"));
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(d1, d2));
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "Spring Boot 自动装配机制如何实现", 1L, null, "hybrid", List.of(), 5, true);
+
+        verify(cacheService, never()).get(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyLong());
+        verify(cacheService, never()).put(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), any());
+        assertEquals(2, result.getVectorCandidateCount());
+    }
+
+    @Test
+    void advancedNoGraphSkipsKnowledgeGraphExpansion() {
+        KnowledgeGraphService graphService = mock(KnowledgeGraphService.class);
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf((QueryRewriter) null),
+                providerOf((DashScopeRerankClient) null),
+                "hivelumi_knowledge",
+                providerOf(new QueryRouter()),
+                providerOf((RagParentChunkMapper) null),
+                providerOf((RagRetrievalCacheService) null),
+                providerOf(graphService),
+                providerOf((RagObservabilityService) null));
+
+        Document d1 = new Document("d1", "MQTT 心跳保活与断线重连参数说明。", Map.of("source_filename", "iot.md"));
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(d1));
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "MQTT 心跳保活", 1L, null, "advanced_no_graph", List.of(), 5, true);
+
+        assertEquals("advanced_no_graph", result.getMode());
+        verify(graphService, never()).expandMultiHopContext(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+    }
 }

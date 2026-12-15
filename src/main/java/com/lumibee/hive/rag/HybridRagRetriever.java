@@ -159,13 +159,25 @@ public class HybridRagRetriever {
             String requestedMode,
             List<String> recentHistory,
             int topK) {
+        return retrieve(vectorStore, question, userId, fileName, requestedMode, recentHistory, topK, false);
+    }
+
+    public RetrievalResult retrieve(
+            VectorStore vectorStore,
+            String question,
+            Long userId,
+            String fileName,
+            String requestedMode,
+            List<String> recentHistory,
+            int topK,
+            boolean bypassCache) {
 
         long startNanos = System.nanoTime();
         int finalTopK = topK > 0 ? topK : DEFAULT_TOP_K;
         String mode = normalizeMode(requestedMode);
         boolean hasHistory = recentHistory != null && !recentHistory.isEmpty();
 
-        RagRetrievalCacheService cacheService = (!hasHistory && retrievalCacheServiceProvider != null)
+        RagRetrievalCacheService cacheService = (!bypassCache && !hasHistory && retrievalCacheServiceProvider != null)
                 ? retrievalCacheServiceProvider.getIfAvailable()
                 : null;
         if (cacheService != null) {
@@ -222,8 +234,9 @@ public class HybridRagRetriever {
             return finishRetrieval(result, cacheService, userId, fileName, mode, question, finalTopK);
         }
 
+        boolean isAdvancedFamily = "advanced".equals(mode) || "advanced_no_graph".equals(mode);
         QueryRouter.RouteType routeType = resolveRouteType(mode, question, fileName, recentHistory);
-        if ("advanced".equals(mode) && routeType == QueryRouter.RouteType.GLOBAL_SUMMARY) {
+        if (isAdvancedFamily && routeType == QueryRouter.RouteType.GLOBAL_SUMMARY) {
             List<Document> globalDocs = retrieveGlobalSummaryParents(userId, fileName, Math.max(finalTopK, 8));
             if (!globalDocs.isEmpty()) {
                 List<RagCitationDTO> globalCitations = buildCitations(globalDocs, null, null);
@@ -246,8 +259,8 @@ public class HybridRagRetriever {
             routeType = QueryRouter.RouteType.SEMANTIC_COMPLEX;
         }
 
-        boolean useRewrite = "advanced".equals(mode) && routeType != QueryRouter.RouteType.EXACT_TERM;
-        boolean useRerank = "advanced".equals(mode) || "rerank".equals(mode);
+        boolean useRewrite = isAdvancedFamily && routeType != QueryRouter.RouteType.EXACT_TERM;
+        boolean useRerank = isAdvancedFamily || "rerank".equals(mode);
         String rewrittenQuery = useRewrite ? rewriteSafely(question, recentHistory) : question;
 
         int candidateK = Math.max(finalTopK * 4, 20);
@@ -364,7 +377,9 @@ public class HybridRagRetriever {
         List<RagCitationDTO> childCitations = buildCitations(diverseDocs, rrfScoreMap, rerankScoreMap);
         ParentHydrationOutcome hydrated = hydrateParentChunks(diverseDocs, childCitations);
 
-        int vectorCount = new HashSet<>(primaryRank.keySet()).size() + secondaryRank.size();
+        Set<String> vectorKeys = new HashSet<>(primaryRank.keySet());
+        vectorKeys.addAll(secondaryRank.keySet());
+        int vectorCount = vectorKeys.size();
         RetrievalResult finalResult = RetrievalResult.builder()
                 .originalQuery(question)
                 .rewrittenQuery(rewrittenQuery)
@@ -632,7 +647,7 @@ public class HybridRagRetriever {
         }
         String normalized = requestedMode.trim().toLowerCase(Locale.ROOT);
         return switch (normalized) {
-            case "naive", "bm25", "hybrid", "rerank", "advanced" -> normalized;
+            case "naive", "bm25", "hybrid", "rerank", "advanced", "advanced_no_graph" -> normalized;
             default -> "advanced";
         };
     }
@@ -811,7 +826,7 @@ public class HybridRagRetriever {
 
     private QueryRouter.RouteType resolveRouteType(
             String mode, String question, String fileName, List<String> recentHistory) {
-        if (!"advanced".equals(mode)) {
+        if (!"advanced".equals(mode) && !"advanced_no_graph".equals(mode)) {
             return QueryRouter.RouteType.SEMANTIC_COMPLEX;
         }
         QueryRouter router = queryRouterProvider != null ? queryRouterProvider.getIfAvailable() : null;

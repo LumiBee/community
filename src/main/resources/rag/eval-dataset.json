@@ -286,5 +286,69 @@
     "expectedSources": [],
     "expectedKeywords": [],
     "answerable": false
+  },
+  {
+    "id": "q37",
+    "category": "exact_term",
+    "question": "MQTT QoS 1 如何通过 PUBACK 报文保证投递，Broker 又如何依据 1.5 倍 KeepAlive 超时判定设备掉线？",
+    "expectedSources": ["MQTT物联网通信协议与心跳重连实战.md"],
+    "expectedKeywords": ["PUBACK", "KeepAlive", "1.5"],
+    "answerable": true
+  },
+  {
+    "id": "q38",
+    "category": "exact_term",
+    "question": "STM32 通过 Modbus-RTU RS485 读取保持寄存器时使用哪个功能码，并如何计算 CRC16 校验码？",
+    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md"],
+    "expectedKeywords": ["0x03", "CRC16", "0xA001"],
+    "answerable": true
+  },
+  {
+    "id": "q39",
+    "category": "semantic_paraphrase",
+    "question": "野外电池供电的物联网终端怎样关闭 CPU 和射频并依靠定时唤醒将待机电流降到微安级别？",
+    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md"],
+    "expectedKeywords": ["Deep-Sleep", "RTC", "μA"],
+    "answerable": true
+  },
+  {
+    "id": "q40",
+    "category": "architecture_concept",
+    "question": "CoAP 与 MQTT 在传输层协议和通信模型上有什么核心差异，各自适用于哪些物联网场景？",
+    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md"],
+    "expectedKeywords": ["UDP", "TCP", "请求/响应", "发布/订阅"],
+    "answerable": true
+  },
+  {
+    "id": "q41",
+    "category": "project_practice",
+    "question": "弱网环境下如何结合带随机抖动的指数退避断线重连和遗嘱消息（LWT）实现设备状态同步？",
+    "expectedSources": ["MQTT物联网通信协议与心跳重连实战.md"],
+    "expectedKeywords": ["指数退避", "遗嘱消息", "LWT"],
+    "answerable": true
+  },
+  {
+    "id": "q42",
+    "category": "multi_hop",
+    "question": "在边缘计算网关场景下，STM32 传感器采集、断网本地队列缓存与 MQTT 断线重连是如何协同防止弱网丢数的？",
+    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md", "MQTT物联网通信协议与心跳重连实战.md"],
+    "expectedKeywords": ["Modbus-RTU", "缓存", "PUBACK"],
+    "answerable": true
+  },
+  {
+    "id": "q43",
+    "category": "out_of_domain",
+    "question": "5G NR 毫米波 Massive MIMO 混合波束赋形中的信道互易性校准矩阵该如何数学推导？",
+    "expectedSources": [],
+    "expectedKeywords": [],
+    "answerable": false
+  },
+  {
+    "id": "q44",
+    "category": "negative_trap",
+    "question": "ZigBee 3.0 Green Power 无源设备在 BDB 组网阶段 TCLK 密钥协商帧的具体字节偏移量是多少？",
+    "expectedSources": [],
+    "expectedKeywords": [],
+    "answerable": false
   }
 ]

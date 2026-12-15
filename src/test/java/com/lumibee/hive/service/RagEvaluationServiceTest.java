@@ -30,15 +30,19 @@ class RagEvaluationServiceTest {
     }
 
     @Test
-    void loadsExpanded36CaseDatasetWithMultiHopAndNegativeTrap() {
+    void loadsExpanded44CaseDatasetWithIotMultiHopAndNegativeTrap() {
         RagEvaluationService service = new RagEvaluationService(
                 providerOf(null), new HybridRagRetriever(providerOf(null)),
                 providerOf(null), providerOf(null), providerOf(null), new ObjectMapper());
 
         List<RagEvaluationService.EvalCase> dataset = service.loadDefaultDataset();
-        assertEquals(36, dataset.size());
+        assertEquals(44, dataset.size());
         assertTrue(dataset.stream().anyMatch(c -> "multi_hop".equals(c.getCategory())));
         assertTrue(dataset.stream().anyMatch(c -> "negative_trap".equals(c.getCategory()) && !c.isAnswerable()));
+        assertTrue(dataset.stream().anyMatch(c -> c.getExpectedSources() != null
+                && c.getExpectedSources().contains("MQTT物联网通信协议与心跳重连实战.md")));
+        assertTrue(dataset.stream().anyMatch(c -> c.getExpectedSources() != null
+                && c.getExpectedSources().contains("ESP32与STM32低功耗边缘网关数据采集设计.md")));
     }
 
     @Test
@@ -101,5 +105,48 @@ class RagEvaluationServiceTest {
         assertEquals(1, job.getCompletedModes());
         assertNotNull(job.getReport());
         assertFalse(job.getReport().isEmpty());
+    }
+
+    @Test
+    void aggregatesCategoryMetricsAndBypassesRetrievalCache() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class)))
+                .thenReturn(List.of(new Document("d1", "MQTT QoS1 消息重传机制", Map.of("source_filename", "mqtt.md"))));
+
+        com.lumibee.hive.rag.RagRetrievalCacheService cacheService = mock(com.lumibee.hive.rag.RagRetrievalCacheService.class);
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf((com.lumibee.hive.rag.QueryRewriter) null),
+                providerOf((com.lumibee.hive.rag.DashScopeRerankClient) null),
+                "hivelumi_knowledge",
+                providerOf(new com.lumibee.hive.rag.QueryRouter()),
+                providerOf((com.lumibee.hive.mapper.RagParentChunkMapper) null),
+                providerOf(cacheService));
+
+        RagEvaluationService service = new RagEvaluationService(
+                providerOf(vectorStore),
+                retriever,
+                providerOf(null),
+                providerOf(null),
+                providerOf(null),
+                new ObjectMapper());
+
+        RagEvaluationService.EvalCase c1 = new RagEvaluationService.EvalCase(
+                "q1", "exact_term", "MQTT QoS1 机制",
+                List.of("mqtt.md"), List.of("QoS1"), true);
+        RagEvaluationService.EvalCase c2 = new RagEvaluationService.EvalCase(
+                "q2", "out_of_domain", "微波炉如何维修",
+                List.of(), List.of(), false);
+
+        Map<String, Object> report = service.evaluate(9L, List.of("hybrid"), List.of(c1, c2), 5);
+        @SuppressWarnings("unchecked")
+        Map<String, RagEvaluationService.ModeMetrics> results =
+                (Map<String, RagEvaluationService.ModeMetrics>) report.get("results");
+        RagEvaluationService.ModeMetrics metrics = results.get("hybrid");
+        assertNotNull(metrics.getCategoryMetrics());
+        assertEquals(1, metrics.getCategoryMetrics().get("exact_term").getTotalCases());
+        assertEquals(1.0, metrics.getCategoryMetrics().get("exact_term").getHitRateAt1(), 0.001);
+        assertEquals(1, metrics.getCategoryMetrics().get("out_of_domain").getOutOfDomainCases());
+        org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.never())
+                .get(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyLong());
     }
 }

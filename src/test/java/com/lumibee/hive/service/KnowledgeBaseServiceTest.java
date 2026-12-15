@@ -164,4 +164,35 @@ class KnowledgeBaseServiceTest {
         assertFalse(cleaned.get(0).text().contains("Confidential"));
         assertTrue(cleaned.get(0).text().contains("正文第一页内容。"));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void ingestMarkdownContentBatchesParentChunkInserts() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        KnowledgeDocumentMapper docMapper = mock(KnowledgeDocumentMapper.class);
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+
+        when(docMapper.selectList(any())).thenReturn(List.of());
+
+        KnowledgeBaseService service = new KnowledgeBaseService(
+                providerOf(vectorStore),
+                providerOf((VectorIndexInitializer) null),
+                docMapper,
+                mock(ArticleMapper.class),
+                new MarkdownSectionSplitter(),
+                new ObjectMapper(),
+                "qwen3.7-text-embedding",
+                providerOf(parentMapper),
+                providerOf((RagRetrievalCacheService) null),
+                providerOf(null),
+                providerOf(null));
+
+        KnowledgeDocumentDTO dto = service.ingestMarkdownContent(
+                "mqtt.md", "# MQTT 协议\n\nQoS 1 通过 PUBACK 确认报文投递。", "markdown", null, 3L, 128L);
+
+        assertEquals("mqtt.md", dto.getSourceName());
+        ArgumentCaptor<List<RagParentChunk>> batchCaptor = ArgumentCaptor.forClass(List.class);
+        verify(parentMapper).insertBatch(batchCaptor.capture());
+        assertFalse(batchCaptor.getValue().isEmpty());
+    }
 }

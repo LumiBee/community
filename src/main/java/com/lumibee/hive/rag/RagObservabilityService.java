@@ -1,11 +1,17 @@
 package com.lumibee.hive.rag;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.lumibee.hive.mapper.RagFeedbackMapper;
+import com.lumibee.hive.model.RagFeedback;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -30,6 +36,7 @@ public class RagObservabilityService {
     private static final int LATENCY_WINDOW_SIZE = 200;
 
     private final ObjectProvider<MeterRegistry> meterRegistryProvider;
+    private final ObjectProvider<RagFeedbackMapper> feedbackMapperProvider;
 
     private final LongAdder totalRetrievals = new LongAdder();
     private final LongAdder cacheHits = new LongAdder();
@@ -45,7 +52,15 @@ public class RagObservabilityService {
     private final Deque<Long> recentRetrievalLatencies = new ConcurrentLinkedDeque<>();
 
     public RagObservabilityService(ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        this(meterRegistryProvider, null);
+    }
+
+    @Autowired
+    public RagObservabilityService(
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<RagFeedbackMapper> feedbackMapperProvider) {
         this.meterRegistryProvider = meterRegistryProvider;
+        this.feedbackMapperProvider = feedbackMapperProvider;
     }
 
     public void recordRetrieval(HybridRagRetriever.RetrievalResult result) {
@@ -145,6 +160,25 @@ public class RagObservabilityService {
         log.info("收到 RAG 用户反馈: userId={}, convId={}, msgIdx={}, rating={}, comment={}",
                 userId, conversationId, messageIndex, norm, comment);
 
+        RagFeedbackMapper mapper = feedbackMapperProvider != null ? feedbackMapperProvider.getIfAvailable() : null;
+        if (mapper != null && userId != null) {
+            try {
+                RagFeedback feedback = new RagFeedback();
+                feedback.setUserId(userId);
+                feedback.setConversationId(conversationId);
+                feedback.setMessageIndex(messageIndex);
+                feedback.setRating(norm);
+                if (comment != null && !comment.isBlank()) {
+                    String trimmed = comment.trim();
+                    feedback.setComment(trimmed.length() > 500 ? trimmed.substring(0, 500) : trimmed);
+                }
+                feedback.setGmtCreate(LocalDateTime.now());
+                mapper.insert(feedback);
+            } catch (Exception e) {
+                log.debug("持久化 RAG 反馈记录跳过: {}", e.getMessage());
+            }
+        }
+
         MeterRegistry registry = meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null;
         if (registry != null) {
             Counter.builder("rag.feedback")
@@ -164,6 +198,21 @@ public class RagObservabilityService {
         long ttfts = ttftCount.sum();
         long ups = feedbackUp.sum();
         long downs = feedbackDown.sum();
+        RagFeedbackMapper mapper = feedbackMapperProvider != null ? feedbackMapperProvider.getIfAvailable() : null;
+        if (mapper != null) {
+            try {
+                Long dbUps = mapper.selectCount(new LambdaQueryWrapper<RagFeedback>().eq(RagFeedback::getRating, "up"));
+                Long dbDowns = mapper.selectCount(new LambdaQueryWrapper<RagFeedback>().eq(RagFeedback::getRating, "down"));
+                if (dbUps != null && dbUps > ups) {
+                    ups = dbUps;
+                }
+                if (dbDowns != null && dbDowns > downs) {
+                    downs = dbDowns;
+                }
+            } catch (Exception e) {
+                log.debug("读取持久化的 RAG 反馈统计跳过: {}", e.getMessage());
+            }
+        }
         long totalFeedback = ups + downs;
 
         double avgRetrievalMs = total > 0 ? round1((double) retrievalLatencySumMs.sum() / total) : 0.0;
@@ -188,6 +237,27 @@ public class RagObservabilityService {
         summary.put("feedbackDown", downs);
         summary.put("satisfactionRate", satisfactionRate);
         return summary;
+    }
+
+    public List<RagFeedback> getRecentBadCases(Long userId, int limit) {
+        RagFeedbackMapper mapper = feedbackMapperProvider != null ? feedbackMapperProvider.getIfAvailable() : null;
+        if (mapper == null || userId == null) {
+            return List.of();
+        }
+        int safeLimit = Math.max(1, Math.min(50, limit));
+        try {
+            List<RagFeedback> rows = mapper.selectList(
+                    new LambdaQueryWrapper<RagFeedback>()
+                            .eq(RagFeedback::getUserId, userId)
+                            .eq(RagFeedback::getRating, "down")
+                            .orderByDesc(RagFeedback::getGmtCreate)
+                            .orderByDesc(RagFeedback::getId)
+                            .last("LIMIT " + safeLimit));
+            return rows != null ? rows : List.of();
+        } catch (Exception e) {
+            log.debug("查询 RAG Bad Case 列表跳过: {}", e.getMessage());
+            return List.of();
+        }
     }
 
     private long computeP95(Deque<Long> samples) {

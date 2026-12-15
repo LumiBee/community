@@ -51,7 +51,7 @@ class KnowledgeGraphServiceTest {
                         "1:article:p0", "分布式锁", null, 0,
                         "通过 Redisson 分布式锁解决 Redis 并发写冲突。")));
 
-        verify(edgeMapper, atLeastOnce()).insert(any(RagEntityEdge.class));
+        verify(edgeMapper, atLeastOnce()).insertBatch(any());
     }
 
     @Test
@@ -103,5 +103,41 @@ class KnowledgeGraphServiceTest {
         Map<String, Object> summary = service.getUserGraphSummary(1L, 20);
         assertFalse(((List<?>) summary.get("nodes")).isEmpty());
         assertEquals(2, summary.get("edgeCount"));
+    }
+
+    @Test
+    void extractsIotEntitiesAndAvoidsCrossSentenceSpuriousCausalEdges() {
+        RagEntityEdgeMapper edgeMapper = mock(RagEntityEdgeMapper.class);
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+        KnowledgeGraphService service = new KnowledgeGraphService(providerOf(edgeMapper), providerOf(parentMapper));
+
+        List<RagEntityEdge> inserted = new java.util.ArrayList<>();
+        org.mockito.Mockito.doAnswer(inv -> {
+            List<RagEntityEdge> batch = inv.getArgument(0);
+            inserted.addAll(batch);
+            return batch.size();
+        }).when(edgeMapper).insertBatch(any());
+
+        service.indexDocumentGraph(2L, "iot_mqtt.md", List.of(
+                new MarkdownSectionSplitter.ParentChunk(
+                        "2:md:p0", "物联网网关", null, 0,
+                        "ESP32 通过 MQTT 协议连接边缘网关。Redis 异常导致缓存击穿。")));
+
+        List<String> iotEntities = service.extractEntities("ESP32 通过 MQTT 与 LoRa 实现低功耗边缘计算数据采集。");
+        assertTrue(iotEntities.contains("esp32"));
+        assertTrue(iotEntities.contains("mqtt"));
+        assertTrue(iotEntities.contains("lora"));
+        assertTrue(iotEntities.contains("边缘计算"));
+        assertTrue(iotEntities.contains("数据采集"));
+
+        assertFalse(inserted.isEmpty());
+        assertTrue(inserted.stream().noneMatch(e ->
+                ("esp32".equals(e.getSourceEntity()) || "mqtt".equals(e.getSourceEntity()))
+                        && "缓存击穿".equals(e.getTargetEntity())
+                        && "CAUSES".equals(e.getRelation())));
+        assertTrue(inserted.stream().anyMatch(e ->
+                "redis".equals(e.getSourceEntity())
+                        && "缓存击穿".equals(e.getTargetEntity())
+                        && "CAUSES".equals(e.getRelation())));
     }
 }

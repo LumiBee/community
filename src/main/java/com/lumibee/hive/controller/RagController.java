@@ -156,6 +156,25 @@ public class RagController {
     }
 
     /**
+     * 一键导入内置物联网研发基准语料至当前用户 RAG 知识库
+     */
+    @PostMapping("/seed-iot-corpus")
+    public ResponseEntity<?> seedBuiltInIotCorpus(@AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        try {
+            return ResponseEntity.ok(knowledgeBaseService.seedBuiltInIotCorpus(currentUser.getId()));
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("message", e.getMessage()));
+        } catch (Exception e) {
+            log.error("导入物联网基准语料失败: userId={}", currentUser.getId(), e);
+            return ResponseEntity.internalServerError().body(Map.of("message", "导入物联网基准语料失败，请稍后重试"));
+        }
+    }
+
+    /**
      * 一键同步当前用户已发布的站内文章到个人 RAG 知识库
      */
     @PostMapping("/sync-articles")
@@ -500,6 +519,26 @@ public class RagController {
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
         }
+    }
+
+    /**
+     * 查询当前用户的近期 RAG 点踩 Bad Case 记录
+     */
+    @GetMapping("/feedback/bad-cases")
+    public ResponseEntity<?> getRecentBadCases(
+            @RequestParam(value = "limit", defaultValue = "20") int limit,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        RagObservabilityService obs = observabilityServiceProvider != null
+                ? observabilityServiceProvider.getIfAvailable()
+                : null;
+        if (obs == null) {
+            return ResponseEntity.ok(List.of());
+        }
+        return ResponseEntity.ok(obs.getRecentBadCases(currentUser.getId(), limit));
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.lumibee.hive.rag;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.Conflicts;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
@@ -61,54 +62,68 @@ public class VectorIndexInitializer implements ApplicationRunner {
     }
 
     private void ensureIkSubfieldAsync() {
-        Thread.ofVirtual().name("es-ik-mapping-init").start(() -> {
-            if (ikConfigured.get()) {
-                return;
+        Thread.ofVirtual().name("es-ik-mapping-init").start(this::ensureIkSubfieldSync);
+    }
+
+    boolean ensureIkSubfieldSync() {
+        if (ikConfigured.get()) {
+            return true;
+        }
+        try {
+            VectorStore vectorStore = vectorStoreProvider.getIfAvailable();
+            if (vectorStore == null) {
+                return false;
             }
-            try {
-                VectorStore vectorStore = vectorStoreProvider.getIfAvailable();
-                if (vectorStore == null) {
-                    return;
-                }
-                Optional<ElasticsearchClient> clientOpt = vectorStore.getNativeClient();
-                if (clientOpt.isEmpty()) {
-                    return;
-                }
-                ElasticsearchClient client = clientOpt.get();
-                boolean exists = client.indices().exists(e -> e.index(vectorIndexName)).value();
-                if (!exists) {
-                    return;
-                }
+            Optional<ElasticsearchClient> clientOpt = vectorStore.getNativeClient();
+            if (clientOpt.isEmpty()) {
+                return false;
+            }
+            ElasticsearchClient client = clientOpt.get();
+            boolean exists = client.indices().exists(e -> e.index(vectorIndexName)).value();
+            if (!exists) {
+                return false;
+            }
 
-                var mappingResp = client.indices().getMapping(g -> g.index(vectorIndexName));
-                var props = mappingResp.get(vectorIndexName) != null
-                        ? mappingResp.get(vectorIndexName).mappings().properties()
-                        : null;
-                boolean hasIkSubfield = false;
-                if (props != null && props.containsKey("content")) {
-                    var contentProp = props.get("content");
-                    if (contentProp.isText() && contentProp.text().fields().containsKey("ik")) {
-                        hasIkSubfield = true;
-                    }
+            var mappingResp = client.indices().getMapping(g -> g.index(vectorIndexName));
+            var props = mappingResp.get(vectorIndexName) != null
+                    ? mappingResp.get(vectorIndexName).mappings().properties()
+                    : null;
+            boolean hasIkSubfield = false;
+            if (props != null && props.containsKey("content")) {
+                var contentProp = props.get("content");
+                if (contentProp.isText() && contentProp.text().fields().containsKey("ik")) {
+                    hasIkSubfield = true;
                 }
+            }
 
-                if (!hasIkSubfield) {
-                    client.indices().putMapping(p -> p
+            if (!hasIkSubfield) {
+                client.indices().putMapping(p -> p
+                        .index(vectorIndexName)
+                        .properties("content", prop -> prop.text(t -> t
+                                .fields("keyword", f -> f.keyword(k -> k.ignoreAbove(256)))
+                                .fields("ik", f -> f.text(ik -> ik
+                                        .analyzer("ik_max_word")
+                                        .searchAnalyzer("ik_smart"))))));
+                log.info("已为向量索引 {} 注册 content.ik 中文分词子字段", vectorIndexName);
+
+                // 动态新增子字段不会自动重索引已有文档，需立即触发回填以保证冷启动首篇文档可被 IK BM25 命中
+                try {
+                    client.updateByQuery(u -> u
                             .index(vectorIndexName)
-                            .properties("content", prop -> prop.text(t -> t
-                                    .fields("keyword", f -> f.keyword(k -> k.ignoreAbove(256)))
-                                    .fields("ik", f -> f.text(ik -> ik
-                                            .analyzer("ik_max_word")
-                                            .searchAnalyzer("ik_smart"))))));
-                    log.info("已为向量索引 {} 注册 content.ik 中文分词子字段", vectorIndexName);
+                            .conflicts(Conflicts.Proceed)
+                            .refresh(true));
+                } catch (Exception backfillEx) {
+                    log.debug("回填既有切片 content.ik 索引跳过: {}", backfillEx.getMessage());
                 }
-
-                ikConfigured.set(true);
-                checkEmbeddingModelConsistency(client);
-            } catch (Exception e) {
-                log.debug("跳过向量索引 IK 子字段检查: {}", e.getMessage());
             }
-        });
+
+            ikConfigured.set(true);
+            checkEmbeddingModelConsistency(client);
+            return true;
+        } catch (Exception e) {
+            log.debug("跳过向量索引 IK 子字段检查: {}", e.getMessage());
+            return false;
+        }
     }
 
     private void checkEmbeddingModelConsistency(ElasticsearchClient client) {

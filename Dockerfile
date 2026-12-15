@@ -1,4 +1,4 @@
-# 使用一个轻量级的 Java 17 运行环境作为基础镜像
+# 使用 Java 21 运行环境作为基础镜像
 FROM eclipse-temurin:21-jdk-jammy
 
 # 设置时区

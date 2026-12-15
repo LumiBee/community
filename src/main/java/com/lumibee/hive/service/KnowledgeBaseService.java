@@ -22,7 +22,9 @@ import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 import org.w3c.dom.Element;
@@ -55,6 +57,7 @@ import java.util.zip.ZipInputStream;
 public class KnowledgeBaseService {
 
     private static final int VECTOR_BATCH_SIZE = 10;
+    private static final int DB_BATCH_SIZE = 100;
     private static final int MAX_DOCX_XML_BYTES = 10 * 1024 * 1024; // 10MB 防 Zip Bomb
     private static final String DEFAULT_EMBEDDING_MODEL = "qwen3.7-text-embedding";
     private static final String SPLITTER_PDF = "v2-pdf-parent-child";
@@ -70,6 +73,7 @@ public class KnowledgeBaseService {
     private final ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider;
     private final ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider;
     private final ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider;
+    private final ObjectProvider<TransactionTemplate> transactionTemplateProvider;
 
     public KnowledgeBaseService(
             ObjectProvider<VectorStore> vectorStoreProvider,
@@ -79,7 +83,7 @@ public class KnowledgeBaseService {
             MarkdownSectionSplitter markdownSectionSplitter,
             ObjectMapper objectMapper) {
         this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
-                articleMapper, markdownSectionSplitter, objectMapper, DEFAULT_EMBEDDING_MODEL, null, null, null);
+                articleMapper, markdownSectionSplitter, objectMapper, DEFAULT_EMBEDDING_MODEL, null, null, null, null);
     }
 
     public KnowledgeBaseService(
@@ -91,7 +95,23 @@ public class KnowledgeBaseService {
             ObjectMapper objectMapper,
             String embeddingModel) {
         this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
-                articleMapper, markdownSectionSplitter, objectMapper, embeddingModel, null, null, null);
+                articleMapper, markdownSectionSplitter, objectMapper, embeddingModel, null, null, null, null);
+    }
+
+    public KnowledgeBaseService(
+            ObjectProvider<VectorStore> vectorStoreProvider,
+            ObjectProvider<VectorIndexInitializer> vectorIndexInitializerProvider,
+            KnowledgeDocumentMapper knowledgeDocumentMapper,
+            ArticleMapper articleMapper,
+            MarkdownSectionSplitter markdownSectionSplitter,
+            ObjectMapper objectMapper,
+            String embeddingModel,
+            ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider,
+            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider,
+            ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider) {
+        this(vectorStoreProvider, vectorIndexInitializerProvider, knowledgeDocumentMapper,
+                articleMapper, markdownSectionSplitter, objectMapper, embeddingModel,
+                parentChunkMapperProvider, retrievalCacheServiceProvider, knowledgeGraphServiceProvider, null);
     }
 
     @Autowired
@@ -106,7 +126,8 @@ public class KnowledgeBaseService {
             String embeddingModel,
             ObjectProvider<RagParentChunkMapper> parentChunkMapperProvider,
             ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider,
-            ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider) {
+            ObjectProvider<KnowledgeGraphService> knowledgeGraphServiceProvider,
+            ObjectProvider<TransactionTemplate> transactionTemplateProvider) {
         this.vectorStoreProvider = vectorStoreProvider;
         this.vectorIndexInitializerProvider = vectorIndexInitializerProvider;
         this.knowledgeDocumentMapper = knowledgeDocumentMapper;
@@ -119,6 +140,7 @@ public class KnowledgeBaseService {
         this.parentChunkMapperProvider = parentChunkMapperProvider;
         this.retrievalCacheServiceProvider = retrievalCacheServiceProvider;
         this.knowledgeGraphServiceProvider = knowledgeGraphServiceProvider;
+        this.transactionTemplateProvider = transactionTemplateProvider;
     }
 
     /**
@@ -462,6 +484,37 @@ public class KnowledgeBaseService {
     }
 
     /**
+     * 导入内置物联网研发基准文档语料（MQTT / ESP32 / STM32 / Modbus / CoAP）至当前用户知识库。
+     */
+    public Map<String, Object> seedBuiltInIotCorpus(Long userId) throws IOException {
+        requireVectorStore();
+        List<String> filenames = List.of(
+                "MQTT物联网通信协议与心跳重连实战.md",
+                "ESP32与STM32低功耗边缘网关数据采集设计.md");
+
+        List<KnowledgeDocumentDTO> seeded = new ArrayList<>();
+        int totalChunks = 0;
+        for (String name : filenames) {
+            ClassPathResource resource = new ClassPathResource("rag/iot-corpus/" + name);
+            if (!resource.exists()) {
+                continue;
+            }
+            try (InputStream is = resource.getInputStream()) {
+                byte[] bytes = is.readAllBytes();
+                String content = new String(bytes, StandardCharsets.UTF_8);
+                KnowledgeDocumentDTO dto = ingestMarkdownContent(
+                        name, content, "markdown", null, userId, bytes.length);
+                seeded.add(dto);
+                totalChunks += dto.getChunkCount() != null ? dto.getChunkCount() : 0;
+            }
+        }
+        return Map.of(
+                "seededDocuments", seeded.size(),
+                "totalChunks", totalChunks,
+                "documents", seeded);
+    }
+
+    /**
      * 将当前用户在社区内已发布的文章一键同步到个人 RAG 知识库。
      */
     public Map<String, Object> syncUserPublishedArticles(Long userId) {
@@ -509,10 +562,6 @@ public class KnowledgeBaseService {
         for (KnowledgeDocument oldDoc : existingList) {
             deleteVectorsSafely(vectorStore, parseChunkIds(oldDoc.getChunkIds()));
         }
-        for (int i = 1; i < existingList.size(); i++) {
-            knowledgeDocumentMapper.deleteById(existingList.get(i).getId());
-        }
-        deleteExistingParentChunks(userId, existing != null ? existing.getSourceName() : sourceName, docType, articleId);
 
         List<String> chunkIds = new ArrayList<>();
         int total = chunkedDocuments.size();
@@ -538,27 +587,54 @@ public class KnowledgeBaseService {
             vectorStore.accept(chunkedDocuments.subList(start, end));
         }
 
-        persistParentChunks(userId, sourceName, docType, articleId, parentChunks);
-        indexKnowledgeGraph(userId, sourceName, existing != null ? existing.getSourceName() : null, parentChunks);
-
         VectorIndexInitializer initializer = vectorIndexInitializerProvider.getIfAvailable();
         if (initializer != null) {
             initializer.ensureIkSubfieldIfNeeded();
         }
 
-        KnowledgeDocument saved = upsertDocumentRecord(
+        TransactionTemplate txTemplate = transactionTemplateProvider != null
+                ? transactionTemplateProvider.getIfAvailable()
+                : null;
+        KnowledgeDocument saved = txTemplate != null
+                ? txTemplate.execute(status -> persistDocumentMetadataInTx(
+                        existingList, existing, userId, sourceName, docType, articleId,
+                        parentChunks, chunkedDocuments.size(), chunkIds, fileSize, splitterVersion))
+                : persistDocumentMetadataInTx(
+                        existingList, existing, userId, sourceName, docType, articleId,
+                        parentChunks, chunkedDocuments.size(), chunkIds, fileSize, splitterVersion);
+
+        invalidateRetrievalCache(userId);
+        return saved;
+    }
+
+    private KnowledgeDocument persistDocumentMetadataInTx(
+            List<KnowledgeDocument> existingList,
+            KnowledgeDocument existing,
+            Long userId,
+            String sourceName,
+            String docType,
+            Integer articleId,
+            List<MarkdownSectionSplitter.ParentChunk> parentChunks,
+            int chunkCount,
+            List<String> chunkIds,
+            long fileSize,
+            String splitterVersion) {
+        for (int i = 1; i < existingList.size(); i++) {
+            knowledgeDocumentMapper.deleteById(existingList.get(i).getId());
+        }
+        deleteExistingParentChunks(userId, existing != null ? existing.getSourceName() : sourceName, docType, articleId);
+        persistParentChunks(userId, sourceName, docType, articleId, parentChunks);
+        indexKnowledgeGraph(userId, sourceName, existing != null ? existing.getSourceName() : null, parentChunks);
+        return upsertDocumentRecord(
                 existing,
                 userId,
                 sourceName,
                 docType,
                 articleId,
-                chunkedDocuments.size(),
+                chunkCount,
                 chunkIds,
                 fileSize,
                 splitterVersion);
-
-        invalidateRetrievalCache(userId);
-        return saved;
     }
 
     private String buildParentKeyPrefix(Long userId, String docType) {
@@ -602,6 +678,7 @@ public class KnowledgeBaseService {
             return;
         }
         LocalDateTime now = LocalDateTime.now();
+        List<RagParentChunk> entities = new ArrayList<>(parentChunks.size());
         for (MarkdownSectionSplitter.ParentChunk parent : parentChunks) {
             RagParentChunk entity = new RagParentChunk();
             entity.setParentKey(parent.parentKey());
@@ -614,7 +691,11 @@ public class KnowledgeBaseService {
             entity.setChunkOrder(parent.chunkOrder());
             entity.setContent(parent.content());
             entity.setGmtCreate(now);
-            mapper.insert(entity);
+            entities.add(entity);
+        }
+        for (int start = 0; start < entities.size(); start += DB_BATCH_SIZE) {
+            int end = Math.min(entities.size(), start + DB_BATCH_SIZE);
+            mapper.insertBatch(entities.subList(start, end));
         }
     }
 

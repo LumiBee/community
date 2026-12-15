@@ -184,8 +184,25 @@ public class RagEvaluationService {
         private double avgKeywordCoverage;
         private double avgLatencyMs;
         private long p95LatencyMs;
+        private Map<String, CategoryMetrics> categoryMetrics;
         private GenerationSummary generationMetrics;
         private List<CaseEvalOutcome> details;
+    }
+
+    @Data
+    @Builder
+    @AllArgsConstructor
+    public static class CategoryMetrics {
+        private String category;
+        private int totalCases;
+        private int answerableCases;
+        private int outOfDomainCases;
+        private double hitRateAt1;
+        private double hitRateAt5;
+        private double mrrAt5;
+        private double ndcgAt5;
+        private double outOfDomainRejectionRate;
+        private double avgLatencyMs;
     }
 
     @Data
@@ -356,9 +373,11 @@ public class RagEvaluationService {
         double sumContextPrec = 0.0;
         double sumKeywordCov = 0.0;
 
+        Map<String, CategoryAccumulator> categoryAccumulators = new LinkedHashMap<>();
+
         for (EvalCase evalCase : cases) {
             HybridRagRetriever.RetrievalResult result = hybridRagRetriever.retrieve(
-                    vectorStore, evalCase.getQuestion(), userId, null, mode, List.of(), topK);
+                    vectorStore, evalCase.getQuestion(), userId, null, mode, List.of(), topK, true);
             rawResults.add(result);
 
             List<Document> docs = result.getDocuments() != null ? result.getDocuments() : List.of();
@@ -376,6 +395,7 @@ public class RagEvaluationService {
             double ndcg = evalCase.isAnswerable() ? computeNdcgAtK(docs, evalCase, topK) : 0.0;
             double ctxPrec = evalCase.isAnswerable() ? computeContextPrecision(docs, evalCase, topK) : 0.0;
             double kwCov = computeKeywordCoverage(docs, evalCase.getExpectedKeywords());
+            boolean rejected = !evalCase.isAnswerable() && (docs.isEmpty() || isLowConfidence(docs, result.isRerankApplied()));
 
             if (evalCase.isAnswerable()) {
                 answerableCount++;
@@ -388,11 +408,17 @@ public class RagEvaluationService {
                 sumKeywordCov += kwCov;
             } else {
                 outOfDomainCount++;
-                boolean rejected = docs.isEmpty() || isLowConfidence(docs, result.isRerankApplied());
                 if (rejected) {
                     outOfDomainRejected++;
                 }
             }
+
+            String categoryKey = (evalCase.getCategory() != null && !evalCase.getCategory().isBlank())
+                    ? evalCase.getCategory()
+                    : "uncategorized";
+            categoryAccumulators
+                    .computeIfAbsent(categoryKey, k -> new CategoryAccumulator())
+                    .record(evalCase.isAnswerable(), h1, h5, rr, ndcg, rejected, result.getLatencyMs());
 
             details.add(CaseEvalOutcome.builder()
                     .id(evalCase.getId())
@@ -423,6 +449,11 @@ public class RagEvaluationService {
         Collections.sort(latencies);
         long p95 = latencies.isEmpty() ? 0L : latencies.get((int) Math.min(latencies.size() - 1, Math.floor(latencies.size() * 0.95)));
 
+        Map<String, CategoryMetrics> categoryMetricsMap = new LinkedHashMap<>();
+        for (Map.Entry<String, CategoryAccumulator> entry : categoryAccumulators.entrySet()) {
+            categoryMetricsMap.put(entry.getKey(), entry.getValue().toMetrics(entry.getKey(), this));
+        }
+
         return ModeMetrics.builder()
                 .mode(mode)
                 .totalCases(cases.size())
@@ -439,6 +470,7 @@ public class RagEvaluationService {
                 .avgKeywordCoverage(round4(sumKeywordCov / denom))
                 .avgLatencyMs(Math.round(avgLatency * 10.0) / 10.0)
                 .p95LatencyMs(p95)
+                .categoryMetrics(categoryMetricsMap)
                 .generationMetrics(genSummary)
                 .details(details)
                 .build();
@@ -744,5 +776,50 @@ public class RagEvaluationService {
 
     private double round4(double value) {
         return Math.round(value * 10000.0) / 10000.0;
+    }
+
+    private static class CategoryAccumulator {
+        private int totalCases;
+        private int answerableCases;
+        private int outOfDomainCases;
+        private int outOfDomainRejected;
+        private int hit1;
+        private int hit5;
+        private double sumRr;
+        private double sumNdcg;
+        private long sumLatencyMs;
+
+        void record(boolean answerable, boolean h1, boolean h5, double rr, double ndcg, boolean rejected, long latencyMs) {
+            totalCases++;
+            sumLatencyMs += latencyMs;
+            if (answerable) {
+                answerableCases++;
+                if (h1) hit1++;
+                if (h5) hit5++;
+                sumRr += rr;
+                sumNdcg += ndcg;
+            } else {
+                outOfDomainCases++;
+                if (rejected) outOfDomainRejected++;
+            }
+        }
+
+        CategoryMetrics toMetrics(String category, RagEvaluationService service) {
+            double ansDenom = Math.max(1, answerableCases);
+            double oodRate = outOfDomainCases > 0 ? service.round4((double) outOfDomainRejected / outOfDomainCases) : 1.0;
+            double avgLat = totalCases > 0 ? Math.round(((double) sumLatencyMs / totalCases) * 10.0) / 10.0 : 0.0;
+            return CategoryMetrics.builder()
+                    .category(category)
+                    .totalCases(totalCases)
+                    .answerableCases(answerableCases)
+                    .outOfDomainCases(outOfDomainCases)
+                    .hitRateAt1(answerableCases > 0 ? service.round4(hit1 / ansDenom) : 0.0)
+                    .hitRateAt5(answerableCases > 0 ? service.round4(hit5 / ansDenom) : 0.0)
+                    .mrrAt5(answerableCases > 0 ? service.round4(sumRr / ansDenom) : 0.0)
+                    .ndcgAt5(answerableCases > 0 ? service.round4(sumNdcg / ansDenom) : 0.0)
+                    .outOfDomainRejectionRate(oodRate)
+                    .avgLatencyMs(avgLat)
+                    .build();
+        }
     }
 }

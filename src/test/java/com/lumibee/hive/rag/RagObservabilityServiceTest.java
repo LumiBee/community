@@ -1,5 +1,7 @@
 package com.lumibee.hive.rag;
 
+import com.lumibee.hive.mapper.RagFeedbackMapper;
+import com.lumibee.hive.model.RagFeedback;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
@@ -11,7 +13,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RagObservabilityServiceTest {
@@ -70,5 +74,29 @@ class RagObservabilityServiceTest {
                 .sum();
         assertEquals(2L, totalTimerCount);
         assertEquals(1L, registry.get("rag.generation.ttft").timer().count());
+    }
+
+    @Test
+    void persistsFeedbackAndQueriesRecentBadCases() {
+        RagFeedbackMapper mapper = mock(RagFeedbackMapper.class);
+        RagFeedback bad = new RagFeedback();
+        bad.setId(10L);
+        bad.setUserId(5L);
+        bad.setRating("down");
+        bad.setComment("引用片段不完整");
+        when(mapper.selectList(any())).thenReturn(List.of(bad));
+        when(mapper.selectCount(any())).thenReturn(3L, 1L);
+
+        RagObservabilityService obs = new RagObservabilityService(providerOf(null), providerOf(mapper));
+        obs.recordFeedback(5L, "conv-9", 2, "down", "引用片段不完整");
+        verify(mapper).insert(any(RagFeedback.class));
+
+        List<RagFeedback> badCases = obs.getRecentBadCases(5L, 10);
+        assertEquals(1, badCases.size());
+        assertEquals("引用片段不完整", badCases.get(0).getComment());
+
+        Map<String, Object> summary = obs.getMetricsSummary();
+        assertEquals(3L, summary.get("feedbackUp"));
+        assertEquals(1L, summary.get("feedbackDown"));
     }
 }
