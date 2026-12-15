@@ -47,8 +47,11 @@ public class AiAgentController {
     })
     public String doChatWithJavaGuider(
             @Parameter(description = "对话消息") String message,
-            @Parameter(description = "会话ID") String conversationId) {
-        return javaApp.doChatWithRag(message, conversationId);
+            @Parameter(description = "会话ID") String conversationId,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService != null ? userService.getCurrentUserFromPrincipal(principal) : null;
+        Long userId = currentUser != null ? currentUser.getId() : null;
+        return javaApp.doChatSync(message, conversationId, userId);
     }
 
     @GetMapping(value = "/java_guider/chat/sse/emitter", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -58,8 +61,11 @@ public class AiAgentController {
     })
     public SseEmitter doChatWithSseEmitter(
             @Parameter(description = "对话消息") String message,
-            @Parameter(description = "会话ID") String conversationId) {
-        return javaApp.doChatStream(message, conversationId);
+            @Parameter(description = "会话ID") String conversationId,
+            @AuthenticationPrincipal Principal principal) {
+        User currentUser = userService != null ? userService.getCurrentUserFromPrincipal(principal) : null;
+        Long userId = currentUser != null ? currentUser.getId() : null;
+        return javaApp.doChatStream(message, conversationId, userId);
     }
 
     @GetMapping(value = "/manus/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

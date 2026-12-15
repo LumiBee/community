@@ -3,6 +3,7 @@ package com.lumibee.hive.controller;
 import com.lumibee.hive.mapper.ArticleMapper;
 import com.lumibee.hive.model.ArticleDocument;
 import com.lumibee.hive.service.ArticleRepository;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -17,6 +18,9 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -51,5 +55,51 @@ class SearchControllerOverviewTest {
         List<Map<String, Object>> sources = (List<Map<String, Object>>) response.getBody().get("sources");
         assertEquals(1, sources.size());
         assertEquals("spring-security-filter-chain", sources.get(0).get("slug"));
+    }
+
+    @Test
+    void overviewRejectsOverlongQueryWithBadRequest() {
+        String tooLong = "a".repeat(121);
+        ResponseEntity<Map<String, Object>> response = searchController.searchOverview(tooLong, null);
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+    }
+
+    @Test
+    void overviewCachesRepeatedQueryWithoutRequeryingBackend() {
+        ArticleDocument doc = new ArticleDocument();
+        doc.setId(8);
+        doc.setTitle("Redis 分布式锁");
+        doc.setSlug("redis-lock");
+        doc.setExcerpt("Redisson 看门狗自动续期原理");
+
+        when(articleRepository.findByTitleOrContentWithPrefix("Redisson")).thenReturn(List.of(doc));
+
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("10.0.0.1");
+
+        ResponseEntity<Map<String, Object>> first = searchController.searchOverview("Redisson", req);
+        ResponseEntity<Map<String, Object>> second = searchController.searchOverview("  redisson ", req);
+
+        assertEquals(HttpStatus.OK, first.getStatusCode());
+        assertEquals(false, first.getBody().get("cached"));
+        assertEquals(HttpStatus.OK, second.getStatusCode());
+        assertEquals(true, second.getBody().get("cached"));
+        verify(articleRepository, times(1)).findByTitleOrContentWithPrefix("Redisson");
+    }
+
+    @Test
+    void overviewRateLimitsExcessiveUncachedRequestsPerIp() {
+        HttpServletRequest req = mock(HttpServletRequest.class);
+        when(req.getRemoteAddr()).thenReturn("192.168.10.99");
+
+        for (int i = 0; i < 10; i++) {
+            String q = "unique-query-" + i;
+            when(articleRepository.findByTitleOrContentWithPrefix(q)).thenReturn(List.of());
+            ResponseEntity<Map<String, Object>> res = searchController.searchOverview(q, req);
+            assertEquals(HttpStatus.OK, res.getStatusCode());
+        }
+
+        ResponseEntity<Map<String, Object>> blocked = searchController.searchOverview("unique-query-overflow", req);
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, blocked.getStatusCode());
     }
 }
