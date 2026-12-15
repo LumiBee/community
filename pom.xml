@@ -337,10 +337,10 @@
             <version>4.38.0</version>
         </dependency>
 
-        <!-- Redisson 分布式锁支持: Redis的高级Java客户端，提供分布式锁等功能 -->
+        <!-- Redisson 分布式锁支持: 仅引入核心客户端以保留 Spring Boot 3.5 原生 LettuceConnectionFactory -->
         <dependency>
             <groupId>org.redisson</groupId>
-            <artifactId>redisson-spring-boot-starter</artifactId>
+            <artifactId>redisson</artifactId>
             <version>3.24.3</version>
         </dependency>
         
