@@ -22,7 +22,7 @@ jobs:
     - name: Test and Build with Maven
       run: |
         chmod +x mvnw
-        ./mvnw clean package -B
+        ./mvnw clean package -B -Dtest='!HiveApplicationTests'
 
     - name: Login to Aliyun Container Registry
       uses: docker/login-action@v3

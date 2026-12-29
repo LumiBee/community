@@ -1,5 +1,7 @@
 package com.lumibee.hive.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lumibee.hive.mapper.ArticleMapper;
 import com.lumibee.hive.mapper.KnowledgeDocumentMapper;
@@ -10,6 +12,8 @@ import com.lumibee.hive.model.KnowledgeDocument;
 import com.lumibee.hive.model.RagEntityEdge;
 import com.lumibee.hive.model.RagParentChunk;
 import com.lumibee.hive.rag.RagRetrievalCacheService;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.beans.factory.ObjectProvider;
@@ -24,6 +28,15 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RagOrphanReconcilerTest {
+
+    @BeforeAll
+    static void initMybatisLambdaCache() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, Article.class);
+        TableInfoHelper.initTableInfo(assistant, KnowledgeDocument.class);
+        TableInfoHelper.initTableInfo(assistant, RagParentChunk.class);
+        TableInfoHelper.initTableInfo(assistant, RagEntityEdge.class);
+    }
 
     @SuppressWarnings("unchecked")
     @Test
