@@ -9,6 +9,7 @@ import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.document.Document;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -21,8 +22,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 基于用户知识库版本号的 O(1) 失效检索缓存：
- * 仅对无历史依赖的单轮检索结果做短时 Redis 缓存，并在用户新增/修改/删除文档时自增版本号瞬时失效。
+ * 基于用户/社区版本号快照 + Lua 原子校验回填的 O(1) 失效检索缓存，消除并发写入期间的脏回填竞态。
+ * 版本号键不设 TTL（配合 Redis volatile-lru 策略避免误逐）。
  */
 @Service
 @Log4j2
@@ -32,7 +33,19 @@ public class RagRetrievalCacheService {
     private static final String COMMUNITY_VERSION_KEY = "hive:rag:kb:ver:community";
     private static final String CACHE_KEY_PREFIX = "hive:rag:ret:cache:";
     private static final Duration CACHE_TTL = Duration.ofMinutes(30);
-    private static final Duration VERSION_TTL = Duration.ofDays(30);
+
+    private static final DefaultRedisScript<Long> PUT_IF_VERSION_MATCHES_SCRIPT = new DefaultRedisScript<>(
+            """
+            local curUser = redis.call('GET', KEYS[1]) or '0'
+            if curUser ~= ARGV[1] then return 0 end
+            if ARGV[5] == '1' then
+                local curComm = redis.call('GET', KEYS[2]) or '0'
+                if curComm ~= ARGV[2] then return 0 end
+            end
+            redis.call('SET', KEYS[3], ARGV[3], 'EX', tonumber(ARGV[4]))
+            return 1
+            """,
+            Long.class);
 
     private final ObjectProvider<StringRedisTemplate> redisTemplateProvider;
     private final ObjectMapper objectMapper;
@@ -42,6 +55,12 @@ public class RagRetrievalCacheService {
             ObjectMapper objectMapper) {
         this.redisTemplateProvider = redisTemplateProvider;
         this.objectMapper = objectMapper;
+    }
+
+    public record CacheVersionSnapshot(String userVersion, String communityVersion) {
+    }
+
+    public record CacheLookupResult(CacheVersionSnapshot snapshot, HybridRagRetriever.RetrievalResult hit) {
     }
 
     @Data
@@ -79,9 +98,7 @@ public class RagRetrievalCacheService {
             return;
         }
         try {
-            String verKey = VERSION_KEY_PREFIX + userId;
-            redis.opsForValue().increment(verKey);
-            redis.expire(verKey, VERSION_TTL);
+            redis.opsForValue().increment(VERSION_KEY_PREFIX + userId);
         } catch (Exception e) {
             log.debug("递增用户 RAG 缓存版本失败（已忽略）: {}", e.getMessage());
         }
@@ -94,23 +111,12 @@ public class RagRetrievalCacheService {
         }
         try {
             redis.opsForValue().increment(COMMUNITY_VERSION_KEY);
-            redis.expire(COMMUNITY_VERSION_KEY, VERSION_TTL);
         } catch (Exception e) {
             log.debug("递增社区 RAG 缓存版本失败（已忽略）: {}", e.getMessage());
         }
     }
 
-    public HybridRagRetriever.RetrievalResult get(
-            Long userId,
-            String fileName,
-            String mode,
-            String question,
-            int topK,
-            long startNanos) {
-        return get(userId, fileName, mode, question, topK, false, startNanos);
-    }
-
-    public HybridRagRetriever.RetrievalResult get(
+    public CacheLookupResult getWithSnapshot(
             Long userId,
             String fileName,
             String mode,
@@ -120,13 +126,14 @@ public class RagRetrievalCacheService {
             long startNanos) {
         StringRedisTemplate redis = redisTemplateProvider != null ? redisTemplateProvider.getIfAvailable() : null;
         if (redis == null || question == null || question.isBlank()) {
-            return null;
+            return new CacheLookupResult(null, null);
         }
         try {
-            String key = buildCacheKey(redis, userId, fileName, mode, question, topK, includeCommunity);
+            CacheVersionSnapshot snapshot = captureSnapshot(redis, userId, includeCommunity);
+            String key = buildCacheKey(userId, snapshot, fileName, mode, question, topK, includeCommunity);
             String json = redis.opsForValue().get(key);
             if (json == null || json.isBlank()) {
-                return null;
+                return new CacheLookupResult(snapshot, null);
             }
             CachedRetrievalPayload payload = objectMapper.readValue(json, CachedRetrievalPayload.class);
             List<Document> docs = new ArrayList<>();
@@ -141,7 +148,7 @@ public class RagRetrievalCacheService {
                 }
             }
             long latencyMs = Math.max(1L, (System.nanoTime() - startNanos) / 1_000_000L);
-            return HybridRagRetriever.RetrievalResult.builder()
+            HybridRagRetriever.RetrievalResult hit = HybridRagRetriever.RetrievalResult.builder()
                     .originalQuery(payload.getOriginalQuery())
                     .rewrittenQuery(payload.getRewrittenQuery())
                     .mode(payload.getMode())
@@ -155,41 +162,56 @@ public class RagRetrievalCacheService {
                     .documents(docs)
                     .citations(payload.getCitations() != null ? payload.getCitations() : List.of())
                     .build();
+            return new CacheLookupResult(snapshot, hit);
         } catch (Exception e) {
             log.debug("读取 RAG 检索缓存跳过: {}", e.getMessage());
-            return null;
+            return new CacheLookupResult(null, null);
         }
     }
 
-    public void put(
-            Long userId,
-            String fileName,
-            String mode,
-            String question,
-            int topK,
-            HybridRagRetriever.RetrievalResult result) {
-        put(userId, fileName, mode, question, topK, false, result);
+    public HybridRagRetriever.RetrievalResult get(
+            Long userId, String fileName, String mode, String question, int topK, long startNanos) {
+        return getWithSnapshot(userId, fileName, mode, question, topK, false, startNanos).hit();
+    }
+
+    public HybridRagRetriever.RetrievalResult get(
+            Long userId, String fileName, String mode, String question, int topK, boolean includeCommunity, long startNanos) {
+        return getWithSnapshot(userId, fileName, mode, question, topK, includeCommunity, startNanos).hit();
     }
 
     public void put(
+            Long userId, String fileName, String mode, String question, int topK, HybridRagRetriever.RetrievalResult result) {
+        putIfVersionMatches(userId, fileName, mode, question, topK, false, null, result);
+    }
+
+    public void put(
+            Long userId, String fileName, String mode, String question, int topK, boolean includeCommunity, HybridRagRetriever.RetrievalResult result) {
+        putIfVersionMatches(userId, fileName, mode, question, topK, includeCommunity, null, result);
+    }
+
+    public void putIfVersionMatches(
             Long userId,
             String fileName,
             String mode,
             String question,
             int topK,
             boolean includeCommunity,
+            CacheVersionSnapshot snapshot,
             HybridRagRetriever.RetrievalResult result) {
         StringRedisTemplate redis = redisTemplateProvider != null ? redisTemplateProvider.getIfAvailable() : null;
         if (redis == null || result == null || question == null || question.isBlank()) {
             return;
         }
+        // 不缓存空结果或重排故障降级结果，避免瞬时异常污染 30 分钟
+        if (result.getDocuments() == null || result.getDocuments().isEmpty()) {
+            return;
+        }
         try {
-            String key = buildCacheKey(redis, userId, fileName, mode, question, topK, includeCommunity);
+            CacheVersionSnapshot effSnapshot = snapshot != null ? snapshot : captureSnapshot(redis, userId, includeCommunity);
+            String key = buildCacheKey(userId, effSnapshot, fileName, mode, question, topK, includeCommunity);
             List<CachedDoc> docs = new ArrayList<>();
-            if (result.getDocuments() != null) {
-                for (Document doc : result.getDocuments()) {
-                    docs.add(new CachedDoc(doc.getId(), doc.getText(), doc.getMetadata(), doc.getScore()));
-                }
+            for (Document doc : result.getDocuments()) {
+                docs.add(new CachedDoc(doc.getId(), doc.getText(), doc.getMetadata(), doc.getScore()));
             }
             CachedRetrievalPayload payload = new CachedRetrievalPayload(
                     result.getOriginalQuery(),
@@ -202,40 +224,58 @@ public class RagRetrievalCacheService {
                     result.isRerankApplied(),
                     docs,
                     result.getCitations());
-            redis.opsForValue().set(key, objectMapper.writeValueAsString(payload), CACHE_TTL);
+            String json = objectMapper.writeValueAsString(payload);
+            if (userId != null) {
+                String userVerKey = VERSION_KEY_PREFIX + userId;
+                redis.execute(
+                        PUT_IF_VERSION_MATCHES_SCRIPT,
+                        List.of(userVerKey, COMMUNITY_VERSION_KEY, key),
+                        effSnapshot.userVersion(),
+                        effSnapshot.communityVersion(),
+                        json,
+                        String.valueOf(CACHE_TTL.toSeconds()),
+                        includeCommunity ? "1" : "0");
+            } else {
+                redis.opsForValue().set(key, json, CACHE_TTL);
+            }
         } catch (Exception e) {
             log.debug("写入 RAG 检索缓存跳过: {}", e.getMessage());
         }
     }
 
+    private CacheVersionSnapshot captureSnapshot(StringRedisTemplate redis, Long userId, boolean includeCommunity) {
+        String userVer = "0";
+        String commVer = "0";
+        if (userId != null && includeCommunity) {
+            List<String> values = redis.opsForValue().multiGet(List.of(VERSION_KEY_PREFIX + userId, COMMUNITY_VERSION_KEY));
+            if (values != null && values.size() >= 2) {
+                if (values.get(0) != null && !values.get(0).isBlank()) userVer = values.get(0);
+                if (values.get(1) != null && !values.get(1).isBlank()) commVer = values.get(1);
+            }
+        } else if (userId != null) {
+            String v = redis.opsForValue().get(VERSION_KEY_PREFIX + userId);
+            if (v != null && !v.isBlank()) userVer = v;
+        } else if (includeCommunity) {
+            String cv = redis.opsForValue().get(COMMUNITY_VERSION_KEY);
+            if (cv != null && !cv.isBlank()) commVer = cv;
+        }
+        return new CacheVersionSnapshot(userVer, commVer);
+    }
+
     private String buildCacheKey(
-            StringRedisTemplate redis,
             Long userId,
+            CacheVersionSnapshot snapshot,
             String fileName,
             String mode,
             String question,
             int topK,
             boolean includeCommunity) {
         String userScope = userId != null ? String.valueOf(userId) : "anon";
-        String version = "0";
-        if (userId != null) {
-            String v = redis.opsForValue().get(VERSION_KEY_PREFIX + userId);
-            if (v != null && !v.isBlank()) {
-                version = v;
-            }
-        }
-        String communityVersion = "0";
-        if (includeCommunity) {
-            String cv = redis.opsForValue().get(COMMUNITY_VERSION_KEY);
-            if (cv != null && !cv.isBlank()) {
-                communityVersion = cv;
-            }
-        }
         String normalizedQuery = question.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         String scopeFile = fileName != null ? fileName.trim() : "";
-        String raw = userScope + "|" + version + "|" + includeCommunity + ":" + communityVersion
+        String raw = userScope + "|" + snapshot.userVersion() + "|" + includeCommunity + ":" + snapshot.communityVersion()
                 + "|" + mode + "|" + topK + "|" + scopeFile + "|" + normalizedQuery;
-        return CACHE_KEY_PREFIX + userScope + ":" + version + ":" + sha256Hex(raw);
+        return CACHE_KEY_PREFIX + userScope + ":" + snapshot.userVersion() + ":" + sha256Hex(raw);
     }
 
     private String sha256Hex(String input) {

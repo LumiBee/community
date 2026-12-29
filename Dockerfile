@@ -1,24 +1,21 @@
-# 使用 Java 21 运行环境作为基础镜像
-FROM eclipse-temurin:21-jdk-jammy
+FROM eclipse-temurin:21-jre-jammy
 
-# 设置时区
 ENV TZ=Asia/Shanghai
-RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone \
+    && groupadd -r hive && useradd -r -g hive -d /app -s /sbin/nologin hive
 
-# 安装网络诊断工具
-RUN apt-get update && apt-get install -y \
-    iputils-ping \
-    telnet \
-    netcat-openbsd \
-    dnsutils \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
 
-# 将 Maven 构建出的 JAR 包作为参数
-ARG JAR_FILE=target/*.jar
+RUN apt-get update && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app/uploads /app/logs \
+    && chown -R hive:hive /app
 
-# 将 JAR 包复制到镜像中，并重命名为 app.jar
-COPY ${JAR_FILE} app.jar
+ARG JAR_FILE=target/hive-*.jar
+COPY --chown=hive:hive ${JAR_FILE} /app/app.jar
 
-# 容器启动时执行的命令
-ENTRYPOINT ["java","-jar","/app.jar"]
+USER hive
+
+EXPOSE 8090
+
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-XX:+UseG1GC", "-Djava.awt.headless=true", "-Dfile.encoding=UTF-8", "-jar", "/app/app.jar"]

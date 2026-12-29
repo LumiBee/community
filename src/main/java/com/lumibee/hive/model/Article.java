@@ -39,6 +39,8 @@ public class Article implements Serializable {
     private Integer deleted;
     @Version
     private Integer version;
+    private Long syncVersion;
+    private Integer pointsAwarded;
 
     public enum ArticleStatus {
         draft,

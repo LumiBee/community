@@ -39,8 +39,6 @@ public class PortfolioServiceImpl implements PortfolioService {
     @Autowired
     private RedisClearCacheService redisClearCacheService;
     @Autowired
-    private RedisMonitoringService redisMonitoringService;
-    @Autowired
     private RedisCounterService redisCounterService;
 
     @Override
@@ -97,11 +95,6 @@ public class PortfolioServiceImpl implements PortfolioService {
         queryWrapper.eq("deleted", 0).orderByDesc("gmt_modified");
         List<Portfolio> portfolios = portfolioMapper.selectList(queryWrapper);
 
-        if (portfolios != null) {
-            for (Portfolio p : portfolios) {
-            }
-        }
-
         if (portfolios == null || portfolios.isEmpty()) {
             return new ArrayList<>();
         }
@@ -121,19 +114,10 @@ public class PortfolioServiceImpl implements PortfolioService {
         List<Integer> portfolioIds = portfolios.stream().map(Portfolio::getId).collect(Collectors.toList());
         Map<Integer, Integer> articleCountsMap = new HashMap<>();
         if (!portfolioIds.isEmpty()) {
-            // 从 Redis 获取作品集文章数量
-            for (Integer portfolioId : portfolioIds) {
-                try {
-                    int articleCount = redisCounterService.getPortfolioArticleCount(portfolioId);
-                    if (!redisCounterService.existsPortfolioArticleCount(portfolioId)) {
-                        // 如果 Redis 中没有数据，从数据库获取并设置到 Redis
-                        Integer dbCount = articleMapper.countArticlesByPortfolioId(portfolioId);
-                        articleCount = dbCount != null ? dbCount : 0;
-                        redisCounterService.setPortfolioArticleCount(portfolioId, articleCount);
-                    }
-                    articleCountsMap.put(portfolioId, articleCount);
-                } catch (Exception e) {
-                    // 如果 Redis 出错，从数据库获取
+            try {
+                articleCountsMap.putAll(portfolioMapper.countArticlesForPortfolios(portfolioIds));
+            } catch (Exception ignored) {
+                for (Integer portfolioId : portfolioIds) {
                     Integer dbCount = articleMapper.countArticlesByPortfolioId(portfolioId);
                     articleCountsMap.put(portfolioId, dbCount != null ? dbCount : 0);
                 }
@@ -204,5 +188,7 @@ public class PortfolioServiceImpl implements PortfolioService {
             throw new IllegalArgumentException("作品集不存在或不属于当前用户");
         }
         portfolio.setGmtModified(LocalDateTime.now());
+        portfolioMapper.updateById(portfolio);
+        redisClearCacheService.clearPortfolioDetailCaches(id);
     }
 }

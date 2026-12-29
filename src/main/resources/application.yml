@@ -163,7 +163,7 @@ app:
 
 
 mybatis-plus:
-  type-aliases-package: com.lumibee.hive.entity
+  type-aliases-package: com.lumibee.hive.model
   global-config:
     db-config:
       id-type: assign_id # 全局主键策略

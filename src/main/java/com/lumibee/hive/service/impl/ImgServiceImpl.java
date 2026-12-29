@@ -175,7 +175,25 @@ public class ImgServiceImpl implements ImgService {
                         && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
                         && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P';
             }
-            return ImageIO.read(file.getInputStream()) != null;
+            try (InputStream imgStream = file.getInputStream();
+                 javax.imageio.stream.ImageInputStream iis = ImageIO.createImageInputStream(imgStream)) {
+                if (iis == null) {
+                    return false;
+                }
+                var readers = ImageIO.getImageReaders(iis);
+                if (!readers.hasNext()) {
+                    return false;
+                }
+                var reader = readers.next();
+                try {
+                    reader.setInput(iis, true, true);
+                    int width = reader.getWidth(0);
+                    int height = reader.getHeight(0);
+                    return width > 0 && height > 0 && width <= 4096 && height <= 4096;
+                } finally {
+                    reader.dispose();
+                }
+            }
         } catch (IOException e) {
             return false;
         }
@@ -193,13 +211,15 @@ public class ImgServiceImpl implements ImgService {
         }
 
         String baseUrl = fileStorageService.getBaseUrl();
+        String relativePath = null;
         if (baseUrl != null && avatarUrl.startsWith(baseUrl)) {
-            // 提取相对路径
-            String relativePath = avatarUrl.substring(baseUrl.length());
+            relativePath = avatarUrl.substring(baseUrl.length());
+        } else if (avatarUrl.startsWith("avatars/") && !avatarUrl.contains("..")) {
+            relativePath = avatarUrl;
+        }
+        if (relativePath != null) {
             boolean deleted = fileStorageService.deleteFile(relativePath);
-
             if (deleted) {
-                // 重置用户头像为默认
                 user.setAvatarUrl(null);
                 user.setGmtModified(LocalDateTime.now());
                 userService.updateById(user);
@@ -219,13 +239,16 @@ public class ImgServiceImpl implements ImgService {
         }
 
         String baseUrl = fileStorageService.getBaseUrl();
+        String relativePath = null;
         if (baseUrl != null && backgroundImgUrl.startsWith(baseUrl)) {
-            // 提取相对路径
-            String relativePath = backgroundImgUrl.substring(baseUrl.length());
+            relativePath = backgroundImgUrl.substring(baseUrl.length());
+        } else if ((backgroundImgUrl.startsWith("backgrounds/") || backgroundImgUrl.startsWith("images/"))
+                && !backgroundImgUrl.contains("..")) {
+            relativePath = backgroundImgUrl;
+        }
+        if (relativePath != null) {
             boolean deleted = fileStorageService.deleteFile(relativePath);
-
             if (deleted) {
-                // 重置用户背景为默认
                 user.setBackgroundImgUrl(null);
                 user.setGmtModified(LocalDateTime.now());
                 userService.updateById(user);

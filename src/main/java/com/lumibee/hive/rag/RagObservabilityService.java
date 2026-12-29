@@ -37,6 +37,7 @@ public class RagObservabilityService {
 
     private final ObjectProvider<MeterRegistry> meterRegistryProvider;
     private final ObjectProvider<RagFeedbackMapper> feedbackMapperProvider;
+    private final ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider;
 
     private final LongAdder totalRetrievals = new LongAdder();
     private final LongAdder cacheHits = new LongAdder();
@@ -44,23 +45,35 @@ public class RagObservabilityService {
     private final LongAdder graphExpandedCount = new LongAdder();
     private final LongAdder refusalCount = new LongAdder();
     private final LongAdder retrievalLatencySumMs = new LongAdder();
+    private final LongAdder cacheMissLatencySumMs = new LongAdder();
+    private final LongAdder cacheHitLatencySumMs = new LongAdder();
     private final LongAdder ttftCount = new LongAdder();
     private final LongAdder ttftSumMs = new LongAdder();
     private final LongAdder feedbackUp = new LongAdder();
     private final LongAdder feedbackDown = new LongAdder();
 
     private final Deque<Long> recentRetrievalLatencies = new ConcurrentLinkedDeque<>();
+    private final Deque<Long> recentCacheMissLatencies = new ConcurrentLinkedDeque<>();
+    private final Deque<Long> recentCacheHitLatencies = new ConcurrentLinkedDeque<>();
 
     public RagObservabilityService(ObjectProvider<MeterRegistry> meterRegistryProvider) {
-        this(meterRegistryProvider, null);
+        this(meterRegistryProvider, null, null);
+    }
+
+    public RagObservabilityService(
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<RagFeedbackMapper> feedbackMapperProvider) {
+        this(meterRegistryProvider, feedbackMapperProvider, null);
     }
 
     @Autowired
     public RagObservabilityService(
             ObjectProvider<MeterRegistry> meterRegistryProvider,
-            ObjectProvider<RagFeedbackMapper> feedbackMapperProvider) {
+            ObjectProvider<RagFeedbackMapper> feedbackMapperProvider,
+            ObjectProvider<RagRetrievalCacheService> retrievalCacheServiceProvider) {
         this.meterRegistryProvider = meterRegistryProvider;
         this.feedbackMapperProvider = feedbackMapperProvider;
+        this.retrievalCacheServiceProvider = retrievalCacheServiceProvider;
     }
 
     public void recordRetrieval(HybridRagRetriever.RetrievalResult result) {
@@ -88,6 +101,19 @@ public class RagObservabilityService {
         recentRetrievalLatencies.addLast(latencyMs);
         while (recentRetrievalLatencies.size() > LATENCY_WINDOW_SIZE) {
             recentRetrievalLatencies.pollFirst();
+        }
+        if (result.isCacheHit()) {
+            cacheHitLatencySumMs.add(latencyMs);
+            recentCacheHitLatencies.addLast(latencyMs);
+            while (recentCacheHitLatencies.size() > LATENCY_WINDOW_SIZE) {
+                recentCacheHitLatencies.pollFirst();
+            }
+        } else {
+            cacheMissLatencySumMs.add(latencyMs);
+            recentCacheMissLatencies.addLast(latencyMs);
+            while (recentCacheMissLatencies.size() > LATENCY_WINDOW_SIZE) {
+                recentCacheMissLatencies.pollFirst();
+            }
         }
 
         MeterRegistry registry = meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null;
@@ -148,6 +174,18 @@ public class RagObservabilityService {
     }
 
     public void recordFeedback(Long userId, String conversationId, Integer messageIndex, String rating, String comment) {
+        recordFeedback(userId, conversationId, messageIndex, rating, comment, null, null, null);
+    }
+
+    public void recordFeedback(
+            Long userId,
+            String conversationId,
+            Integer messageIndex,
+            String rating,
+            String comment,
+            String queryText,
+            String answerExcerpt,
+            String citationsJson) {
         String norm = rating != null ? rating.trim().toLowerCase(Locale.ROOT) : "";
         if (!"up".equals(norm) && !"down".equals(norm)) {
             throw new IllegalArgumentException("rating 仅支持 up 或 down");
@@ -156,6 +194,12 @@ public class RagObservabilityService {
             feedbackUp.increment();
         } else {
             feedbackDown.increment();
+            RagRetrievalCacheService cacheService = retrievalCacheServiceProvider != null
+                    ? retrievalCacheServiceProvider.getIfAvailable()
+                    : null;
+            if (cacheService != null && userId != null) {
+                cacheService.invalidateUserCache(userId);
+            }
         }
         log.info("收到 RAG 用户反馈: userId={}, convId={}, msgIdx={}, rating={}, comment={}",
                 userId, conversationId, messageIndex, norm, comment);
@@ -171,6 +215,17 @@ public class RagObservabilityService {
                 if (comment != null && !comment.isBlank()) {
                     String trimmed = comment.trim();
                     feedback.setComment(trimmed.length() > 500 ? trimmed.substring(0, 500) : trimmed);
+                }
+                if (queryText != null && !queryText.isBlank()) {
+                    String trimmed = queryText.trim();
+                    feedback.setQueryText(trimmed.length() > 512 ? trimmed.substring(0, 512) : trimmed);
+                }
+                if (answerExcerpt != null && !answerExcerpt.isBlank()) {
+                    String trimmed = answerExcerpt.trim();
+                    feedback.setAnswerExcerpt(trimmed.length() > 2000 ? trimmed.substring(0, 2000) : trimmed);
+                }
+                if (citationsJson != null && !citationsJson.isBlank()) {
+                    feedback.setCitationsJson(citationsJson.length() > 4000 ? citationsJson.substring(0, 4000) : citationsJson);
                 }
                 feedback.setGmtCreate(LocalDateTime.now());
                 mapper.insert(feedback);
@@ -215,8 +270,13 @@ public class RagObservabilityService {
         }
         long totalFeedback = ups + downs;
 
+        long misses = Math.max(0L, total - hits);
         double avgRetrievalMs = total > 0 ? round1((double) retrievalLatencySumMs.sum() / total) : 0.0;
         long p95RetrievalMs = computeP95(recentRetrievalLatencies);
+        double avgCacheMissMs = misses > 0 ? round1((double) cacheMissLatencySumMs.sum() / misses) : 0.0;
+        long p95CacheMissMs = computeP95(recentCacheMissLatencies);
+        double avgCacheHitMs = hits > 0 ? round1((double) cacheHitLatencySumMs.sum() / hits) : 0.0;
+        long p95CacheHitMs = computeP95(recentCacheHitLatencies);
         double cacheHitRate = total > 0 ? round4((double) hits / total) : 0.0;
         double refusalRate = total > 0 ? round4((double) refusals / total) : 0.0;
         double avgTtftMs = ttfts > 0 ? round1((double) ttftSumMs.sum() / ttfts) : 0.0;
@@ -232,6 +292,10 @@ public class RagObservabilityService {
         summary.put("refusalRate", refusalRate);
         summary.put("avgRetrievalMs", avgRetrievalMs);
         summary.put("p95RetrievalMs", p95RetrievalMs);
+        summary.put("avgCacheMissRetrievalMs", avgCacheMissMs);
+        summary.put("p95CacheMissRetrievalMs", p95CacheMissMs);
+        summary.put("avgCacheHitRetrievalMs", avgCacheHitMs);
+        summary.put("p95CacheHitRetrievalMs", p95CacheHitMs);
         summary.put("avgTtftMs", avgTtftMs);
         summary.put("feedbackUp", ups);
         summary.put("feedbackDown", downs);
@@ -266,7 +330,7 @@ public class RagObservabilityService {
             return 0L;
         }
         Collections.sort(sorted);
-        int idx = (int) Math.min(sorted.size() - 1, Math.floor(sorted.size() * 0.95));
+        int idx = Math.max(0, Math.min(sorted.size() - 1, (int) Math.ceil(sorted.size() * 0.95) - 1));
         return sorted.get(idx);
     }
 

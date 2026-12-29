@@ -15,47 +15,49 @@ import java.util.concurrent.TimeUnit;
 @Configuration
 public class OkHttpConfig {
 
-    @Value("${deepseek.api.key}")
+    @Value("${deepseek.api.key:}")
     private String deepseekApiKey;
+
+    private ConnectionPool connectionPool;
+    private Cache httpCache;
+
+    @jakarta.annotation.PreDestroy
+    public void shutdown() {
+        if (connectionPool != null) {
+            connectionPool.evictAll();
+        }
+        if (httpCache != null) {
+            try {
+                httpCache.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
 
     @Bean
     public OkHttpClient okHttpClient() {
+        this.connectionPool = new ConnectionPool(10, 2, TimeUnit.MINUTES);
 
-        // 创建连接池，设置最大空闲连接数和连接存活时间
-        ConnectionPool connectionPool = new ConnectionPool(10, 2, TimeUnit.MINUTES);
-
-        // 创建日志拦截器
         HttpLoggingInterceptor loggingInterceptor = new HttpLoggingInterceptor();
         loggingInterceptor.setLevel(HttpLoggingInterceptor.Level.BASIC);
 
-        // 缓存配置
         File cacheDir = new File(System.getProperty("java.io.tmpdir"), "okhttp_cache");
-        Cache cache = new Cache(cacheDir, 10 * 1024 * 1024);
+        this.httpCache = new Cache(cacheDir, 10 * 1024 * 1024);
 
         return new OkHttpClient.Builder()
-                // 设置连接超时时间、读取超时时间、写入超时时间
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
-                // 设置连接池
                 .connectionPool(connectionPool)
-                // 设置缓存
-                .cache(cache)
-                // 添加拦截器
+                .cache(httpCache)
                 .addInterceptor(loggingInterceptor)
-                .addInterceptor(new RetryInterceptor(3))
+                .addInterceptor(new RetryInterceptor(2))
                 .addInterceptor(new AuthInterceptor(deepseekApiKey))
-                // 添加网络拦截器，用于缓存控制
                 .addNetworkInterceptor(new CacheControlInterceptor())
-                // 添加自定义请求头
-                .addInterceptor(chain -> {
-                    return chain.proceed(chain.request().newBuilder()
-                            .addHeader("User-Agent", "Hive-Blog-System/1.0")
-                            .build());
-                })
-                // 支持HTTP/2
+                .addInterceptor(chain -> chain.proceed(chain.request().newBuilder()
+                        .addHeader("User-Agent", "Hive-Blog-System/1.0")
+                        .build()))
                 .protocols(Arrays.asList(Protocol.HTTP_1_1, Protocol.HTTP_2))
-                // 自动重试连接失败的请求
                 .retryOnConnectionFailure(true)
                 .build();
     }
@@ -73,6 +75,10 @@ public class OkHttpConfig {
         @Override
         public Response intercept(@NotNull Chain chain) throws IOException {
             Request request = chain.request();
+            // 仅对幂等方法自动重试，避免计费 POST 被重复提交
+            if (!"GET".equalsIgnoreCase(request.method()) && !"HEAD".equalsIgnoreCase(request.method())) {
+                return chain.proceed(request);
+            }
             Response response = null;
             IOException exception = null;
 

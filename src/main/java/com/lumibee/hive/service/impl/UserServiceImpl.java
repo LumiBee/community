@@ -52,9 +52,6 @@ public class UserServiceImpl implements UserService, UserDetailsService {
     private RedisClearCacheService redisClearCacheService;
 
     @Autowired
-    private RedisMonitoringService redisMonitoringService;
-
-    @Autowired
     private RedisCounterService redisCounterService;
 
     /**
@@ -102,14 +99,15 @@ public class UserServiceImpl implements UserService, UserDetailsService {
      * @return 是否关注
      */
     @Override
-    @Cacheable(value = "users::follow", key = "#userId + '::' + #followerId")
+    @Cacheable(value = "users::follow", key = "#followerId + '::' + #userId")
     @Transactional(readOnly = true)
-    public boolean isFollowing(long userId, long followerId) {
+    public boolean isFollowing(long followerId, long userId) {
         if (userId == followerId) {
             return false;
         }
-        Integer result = userFollowingMapper.isFollowing(followerId, userId);
-        return result == 1;
+        // 调用方统一传 (followerId=关注者, userId=被关注者)；Mapper 参数为 (被关注者, 关注者)
+        Integer result = userFollowingMapper.isFollowing(userId, followerId);
+        return result != null && result == 1;
     }
 
     /**
@@ -238,16 +236,21 @@ public class UserServiceImpl implements UserService, UserDetailsService {
         }
 
         // 检查用户名是否已被其他用户使用
-        if (!userName.equals(existingUser.getName())) {
-            User userWithSameName = userMapper.selectByName(userName);
+        if (userName == null || userName.isBlank()) {
+            throw new IllegalArgumentException("用户名不能为空");
+        }
+        String trimmedName = userName.trim();
+        String trimmedEmail = email != null ? email.trim() : existingUser.getEmail();
+        if (!trimmedName.equals(existingUser.getName())) {
+            User userWithSameName = userMapper.selectByName(trimmedName);
             if (userWithSameName != null && !userWithSameName.getId().equals(userId)) {
                 throw new IllegalArgumentException("用户名已被使用");
             }
         }
 
         // 检查邮箱是否已被其他用户使用
-        if (!email.equals(existingUser.getEmail())) {
-            User userWithSameEmail = userMapper.selectByEmail(email);
+        if (trimmedEmail != null && !trimmedEmail.equals(existingUser.getEmail())) {
+            User userWithSameEmail = userMapper.selectByEmail(trimmedEmail);
             if (userWithSameEmail != null && !userWithSameEmail.getId().equals(userId)) {
                 throw new IllegalArgumentException("邮箱已被使用");
             }
@@ -256,18 +259,21 @@ public class UserServiceImpl implements UserService, UserDetailsService {
         // 更新用户信息
         User user = new User();
         user.setId(userId);
-        user.setName(userName);
-        user.setEmail(email);
+        user.setName(trimmedName);
+        user.setEmail(trimmedEmail);
         user.setBio(bio);
         user.setGmtModified(LocalDateTime.now());
 
         int updatedRows = userMapper.updateById(user);
 
-        // 清除相关缓存（包括多种查询方式）
+        // 清除旧用户名、新用户名及按 ID 缓存
         try {
             redisClearCacheService.clearUserRelatedCaches(userId, existingUser.getName());
+            if (!trimmedName.equals(existingUser.getName())) {
+                redisClearCacheService.clearUserProfileCaches(trimmedName);
+            }
         } catch (Exception e) {
-            System.err.println("清除用户相关缓存时出错: " + e.getMessage());
+            log.warn("清除用户相关缓存时出错: {}", e.getMessage());
         }
 
         if (updatedRows > 0) {
@@ -418,35 +424,30 @@ public class UserServiceImpl implements UserService, UserDetailsService {
     @Override
     @Transactional
     public User findOrCreateUser(String githubId, String login, String email, String avatarUrl) {
-        // 1. 查找GitHub ID是否已存在
+        // 1. 仅按 GitHub ID 查找登录，禁止按未验证邮箱静默覆写已有账号
         User existingUser = userMapper.selectByGithubId(githubId);
         if (existingUser != null) {
-            log.info("GitHub ID已存在，直接返回用户信息：{}", existingUser);
             return existingUser;
         }
 
-        // 2. 查找邮箱是否已存在, 如果存在则进行链接并同步更新GitHub ID和头像（如果为空）
-        if (email != null && !email.isEmpty()) {
-            existingUser = userMapper.selectByEmail(email);
-            if (existingUser != null) {
-                log.info("找到邮箱匹配的用户，现链接用户信息：{}", existingUser);
-                existingUser.setGithubId(githubId);
-                if (StrUtil.isBlank(existingUser.getAvatarUrl())) {
-                    existingUser.setAvatarUrl(avatarUrl);
-                }
-                updateById(existingUser);
-
-                redisClearCacheService.clearUserRelatedCaches(existingUser.getId(), existingUser.getName());
-                return existingUser;
+        // 2. 同邮箱已被本地账号占用且未绑定当前 GitHub ID 时，拒绝自动接管
+        if (email != null && !email.isBlank()) {
+            User emailOwner = userMapper.selectByEmail(email.trim());
+            if (emailOwner != null) {
+                throw com.lumibee.hive.exception.BizException.conflict(
+                        "该邮箱已被站内账号使用，请先使用原账号登录后在设置中手动绑定");
             }
         }
 
-        // 3. 如果GitHub ID和邮箱都不存在，则创建新用户
-        log.info("GitHub ID和邮箱都不存在，创建新用户: githubId={}, login={}, email={}, avatarUrl={}",
-                githubId, login, email, avatarUrl);
+        // 3. 创建新用户，避免用户名重名冲突
+        String baseName = (login != null && !login.isBlank()) ? login.trim() : ("github_" + githubId);
+        String uniqueName = baseName;
+        if (userMapper.selectByName(uniqueName) != null) {
+            uniqueName = baseName + "_" + (githubId.length() > 6 ? githubId.substring(githubId.length() - 6) : githubId);
+        }
         User newUser = new User();
         newUser.setGithubId(githubId);
-        newUser.setName(login);
+        newUser.setName(uniqueName);
         newUser.setEmail(email);
         newUser.setAvatarUrl(avatarUrl);
         newUser.setGmtCreate(LocalDateTime.now());
@@ -526,27 +527,16 @@ public class UserServiceImpl implements UserService, UserDetailsService {
                 }
 
             }
-        } else if (actualPrincipal instanceof OAuth2User) {
-            OAuth2User oauth2User = (OAuth2User) actualPrincipal;
-            // 尝试从OAuth2User获取多种可能的标识符，按优先级
-            identifier = oauth2User.getAttribute("login"); // GitHub 的用户名
-            if (identifier != null) {
-                currentUser = userMapper.selectByName(identifier);
-            }
-
-            if (currentUser == null) {
-                identifier = oauth2User.getAttribute("email"); // 尝试邮箱
-                if (identifier != null) {
-                    currentUser = userMapper.selectByEmail(identifier);
-                }
-            }
-
-            if (currentUser == null) {
-                // 对于OAuth2，getName() 通常返回的是提供商给该用户的唯一ID (例如数字字符串)
-                String oauthProviderId = oauth2User.getName();
-                // 假设您有一个方法可以通过GitHub ID (或其他OAuth提供商的ID) 来查找用户
+        } else if (actualPrincipal instanceof OAuth2User oauth2User) {
+            // 优先按唯一 GitHub Provider ID 解析，防止同名账号错乱
+            String oauthProviderId = oauth2User.getName();
+            if (oauthProviderId != null && !oauthProviderId.isBlank()) {
                 currentUser = userMapper.selectByGithubId(oauthProviderId);
-                if (currentUser == null) {
+            }
+            if (currentUser == null) {
+                identifier = oauth2User.getAttribute("login");
+                if (identifier != null) {
+                    currentUser = userMapper.selectByName(identifier);
                 }
             }
         } else {

@@ -3,6 +3,7 @@ package com.lumibee.hive.service;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import com.lumibee.hive.service.impl.FileStorageServiceImpl;
@@ -28,7 +29,7 @@ public class AdaptiveFileStorageService implements FileStorageService {
     private OssFileStorageService ossFileStorageService;
 
     private boolean isProductionEnvironment() {
-        return "prod".equals(environment.getActiveProfiles()[0]);
+        return environment != null && environment.acceptsProfiles(Profiles.of("prod"));
     }
 
     @Override

@@ -12,8 +12,11 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -42,6 +45,7 @@ public class RagConversationService {
 
     private final ObjectProvider<StringRedisTemplate> redisTemplateProvider;
     private final ObjectProvider<RagConversationMessageMapper> messageMapperProvider;
+    private final ObjectProvider<PlatformTransactionManager> transactionManagerProvider;
     private final ObjectMapper objectMapper;
 
     private final Map<String, Deque<ChatTurn>> localFallbackStore = Collections.synchronizedMap(
@@ -56,8 +60,18 @@ public class RagConversationService {
             ObjectProvider<StringRedisTemplate> redisTemplateProvider,
             ObjectProvider<RagConversationMessageMapper> messageMapperProvider,
             ObjectMapper objectMapper) {
+        this(redisTemplateProvider, messageMapperProvider, null, objectMapper);
+    }
+
+    @Autowired
+    public RagConversationService(
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider,
+            ObjectProvider<RagConversationMessageMapper> messageMapperProvider,
+            ObjectProvider<PlatformTransactionManager> transactionManagerProvider,
+            ObjectMapper objectMapper) {
         this.redisTemplateProvider = redisTemplateProvider;
         this.messageMapperProvider = messageMapperProvider;
+        this.transactionManagerProvider = transactionManagerProvider;
         this.objectMapper = objectMapper;
     }
 
@@ -94,10 +108,18 @@ public class RagConversationService {
     }
 
     public String buildSessionKey(Long userId, String conversationId) {
+        return buildSessionKey(userId, conversationId, null);
+    }
+
+    public String buildSessionKey(Long userId, String conversationId, String assistantType) {
         if (conversationId == null || conversationId.isBlank()) {
             return null;
         }
-        return (userId != null ? userId : "anon") + ":" + conversationId.trim();
+        String typePrefix = (assistantType != null && !assistantType.isBlank()
+                && !"rag".equalsIgnoreCase(assistantType.trim()))
+                ? assistantType.trim().toLowerCase() + ":"
+                : "";
+        return (userId != null ? userId : "anon") + ":" + typePrefix + conversationId.trim();
     }
 
     public List<ChatTurn> getRecentTurns(String sessionKey, int maxTurns) {
@@ -130,7 +152,7 @@ public class RagConversationService {
             String answer,
             String rewrittenQuery,
             List<RagCitationDTO> citations) {
-        String sessionKey = buildSessionKey(userId, conversationId);
+        String sessionKey = buildSessionKey(userId, conversationId, assistantType);
         if (sessionKey == null || question == null || answer == null || answer.isBlank()) {
             return;
         }
@@ -213,6 +235,10 @@ public class RagConversationService {
     }
 
     public List<PersistedMessageDTO> getConversationMessages(Long userId, String conversationId) {
+        return getConversationMessages(userId, conversationId, null);
+    }
+
+    public List<PersistedMessageDTO> getConversationMessages(Long userId, String conversationId, String assistantType) {
         if (userId == null || conversationId == null || conversationId.isBlank()) {
             return List.of();
         }
@@ -223,12 +249,14 @@ public class RagConversationService {
             return List.of();
         }
 
-        String sessionKey = buildSessionKey(userId, conversationId);
-        List<RagConversationMessage> rows = mapper.selectList(
-                new LambdaQueryWrapper<RagConversationMessage>()
-                        .eq(RagConversationMessage::getSessionKey, sessionKey)
-                        .eq(RagConversationMessage::getUserId, userId)
-                        .orderByAsc(RagConversationMessage::getId));
+        String sessionKey = buildSessionKey(userId, conversationId, assistantType);
+        LambdaQueryWrapper<RagConversationMessage> wrapper = new LambdaQueryWrapper<RagConversationMessage>()
+                .eq(RagConversationMessage::getSessionKey, sessionKey)
+                .eq(RagConversationMessage::getUserId, userId);
+        if (assistantType != null && !assistantType.isBlank()) {
+            wrapper.eq(RagConversationMessage::getAssistantType, assistantType.trim());
+        }
+        List<RagConversationMessage> rows = mapper.selectList(wrapper.orderByAsc(RagConversationMessage::getId));
         if (rows == null || rows.isEmpty()) {
             return List.of();
         }
@@ -248,10 +276,14 @@ public class RagConversationService {
     }
 
     public boolean deleteConversation(Long userId, String conversationId) {
+        return deleteConversation(userId, conversationId, null);
+    }
+
+    public boolean deleteConversation(Long userId, String conversationId, String assistantType) {
         if (userId == null || conversationId == null || conversationId.isBlank()) {
             return false;
         }
-        String sessionKey = buildSessionKey(userId, conversationId);
+        String sessionKey = buildSessionKey(userId, conversationId, assistantType);
         deleteFromRedis(sessionKey);
         synchronized (localFallbackStore) {
             localFallbackStore.remove(sessionKey);
@@ -263,10 +295,13 @@ public class RagConversationService {
         if (mapper == null) {
             return true;
         }
-        int deleted = mapper.delete(
-                new LambdaQueryWrapper<RagConversationMessage>()
-                        .eq(RagConversationMessage::getSessionKey, sessionKey)
-                        .eq(RagConversationMessage::getUserId, userId));
+        LambdaQueryWrapper<RagConversationMessage> wrapper = new LambdaQueryWrapper<RagConversationMessage>()
+                .eq(RagConversationMessage::getSessionKey, sessionKey)
+                .eq(RagConversationMessage::getUserId, userId);
+        if (assistantType != null && !assistantType.isBlank()) {
+            wrapper.eq(RagConversationMessage::getAssistantType, assistantType.trim());
+        }
+        int deleted = mapper.delete(wrapper);
         return deleted > 0;
     }
 
@@ -374,8 +409,6 @@ public class RagConversationService {
             userMsg.setRole("user");
             userMsg.setContent(question);
             userMsg.setGmtCreate(now);
-            mapper.insert(userMsg);
-
             RagConversationMessage assistantMsg = new RagConversationMessage();
             assistantMsg.setSessionKey(sessionKey);
             assistantMsg.setUserId(userId);
@@ -389,7 +422,19 @@ public class RagConversationService {
                             : rewrittenQuery);
             assistantMsg.setCitationsJson(serializeCitations(citations));
             assistantMsg.setGmtCreate(now);
-            mapper.insert(assistantMsg);
+
+            Runnable writeAction = () -> {
+                mapper.insert(userMsg);
+                mapper.insert(assistantMsg);
+            };
+            PlatformTransactionManager txManager = transactionManagerProvider != null
+                    ? transactionManagerProvider.getIfAvailable()
+                    : null;
+            if (txManager != null) {
+                new TransactionTemplate(txManager).executeWithoutResult(status -> writeAction.run());
+            } else {
+                writeAction.run();
+            }
         } catch (Exception e) {
             log.warn("持久化 RAG 会话消息失败（已降级仅缓存）: {}", e.getMessage());
         }

@@ -50,8 +50,21 @@ public class DataWarmupService {
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
 
+    @org.springframework.beans.factory.annotation.Value("${hive.cache.warmup.on-startup:true}")
+    private boolean warmupOnStartup;
+
+    @org.springframework.beans.factory.annotation.Value("${hive.cache.warmup.homepage-sizes:8,10}")
+    private List<Integer> homepageSizes = List.of(8, 10);
+
+    @org.springframework.beans.factory.annotation.Value("${hive.cache.warmup.popular-limits:6,10}")
+    private List<Integer> popularLimits = List.of(6, 10);
+
     @EventListener(ApplicationReadyEvent.class)
     public void warmupCaches() {
+        if (!warmupOnStartup) {
+            log.info("已禁用启动期缓存预热（hive.cache.warmup.on-startup=false）");
+            return;
+        }
         log.info("开始预热缓存...");
 
         // 先清除所有缓存，确保从干净的状态开始
@@ -128,14 +141,16 @@ public class DataWarmupService {
     // 预热首页文章列表
     private void warmupHomepageArticles() {
         log.info("预热首页文章列表...");
-
-        for (int page = 1; page <= 3; page++) {
-            try {
-                articleService.getHomepageArticle(page, 10);
-                log.info("预热首页文章列表第{}页成功", page);
-                Thread.sleep(1000);
-            } catch (Exception e) {
-                log.error("预热首页文章列表第{}页失败: {}", page, e.getMessage(), e);
+        List<Integer> sizes = (homepageSizes != null && !homepageSizes.isEmpty()) ? homepageSizes : List.of(8, 10);
+        for (int size : sizes) {
+            for (int page = 1; page <= 2; page++) {
+                try {
+                    articleService.getHomepageArticle(page, size);
+                    log.info("预热首页文章列表第{}页(size={})成功", page, size);
+                    Thread.sleep(50);
+                } catch (Exception e) {
+                    log.error("预热首页文章列表第{}页(size={})失败: {}", page, size, e.getMessage(), e);
+                }
             }
         }
     }
@@ -143,12 +158,14 @@ public class DataWarmupService {
     // 预热热门文章
     private void warmupPopularArticles() {
         log.info("预热热门文章...");
-
-        try {
-            articleService.getPopularArticles(10);
-            log.info("预热热门文章成功");
-        } catch (Exception e) {
-            log.error("预热热门文章失败: {}", e.getMessage(), e);
+        List<Integer> limits = (popularLimits != null && !popularLimits.isEmpty()) ? popularLimits : List.of(6, 10);
+        for (int limit : limits) {
+            try {
+                articleService.getPopularArticles(limit);
+                log.info("预热热门文章(limit={})成功", limit);
+            } catch (Exception e) {
+                log.error("预热热门文章(limit={})失败: {}", limit, e.getMessage(), e);
+            }
         }
     }
 

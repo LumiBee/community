@@ -12,27 +12,32 @@ public interface ArticleRepository extends ElasticsearchRepository<ArticleDocume
     @Query("""
         {
           "bool": {
-            "should": [
+            "filter": [
               {
                 "bool": {
                   "should": [
-                    {
-                      "match_bool_prefix": {
-                        "title": {
-                          "query": "?0",
-                          "boost": 2.0
-                        }
-                      }
-                    },
-                    {
-                      "match_bool_prefix": {
-                        "content": {
-                          "query": "?0",
-                          "boost": 1.0
-                        }
-                      }
-                    }
-                  ]
+                    { "term": { "status": "published" } },
+                    { "bool": { "must_not": { "exists": { "field": "status" } } } }
+                  ],
+                  "minimum_should_match": 1
+                }
+              }
+            ],
+            "should": [
+              {
+                "match_bool_prefix": {
+                  "title": {
+                    "query": "?0",
+                    "boost": 2.0
+                  }
+                }
+              },
+              {
+                "match_bool_prefix": {
+                  "content": {
+                    "query": "?0",
+                    "boost": 1.0
+                  }
                 }
               }
             ],

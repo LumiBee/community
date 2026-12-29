@@ -12,10 +12,16 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.lumibee.hive.cache.TwoLevelCacheManager;
 import com.lumibee.hive.rag.RagObservabilityService;
 import com.lumibee.hive.service.DataWarmupService;
+import com.lumibee.hive.service.RagOrphanReconciler;
 import com.lumibee.hive.service.RedisClearCacheService;
 import com.lumibee.hive.service.RedisMonitoringService;
+import com.lumibee.hive.service.SyncOutboxDispatcher;
+import org.springframework.cache.CacheManager;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestParam;
 import lombok.extern.log4j.Log4j2;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -42,11 +48,60 @@ public class MonitoringController {
     @Autowired(required = false)
     private RagObservabilityService ragObservabilityService;
 
+    @Autowired(required = false)
+    private CacheManager cacheManager;
+
+    @Autowired(required = false)
+    private SyncOutboxDispatcher syncOutboxDispatcher;
+
+    @Autowired(required = false)
+    private RagOrphanReconciler ragOrphanReconciler;
+
     @GetMapping("/cache/stats")
     @Operation(summary = "获取缓存统计信息", description = "获取缓存的命中率、Redis状态等统计信息")
     public ResponseEntity<Map<String, Object>> getCacheStats() {
-        Map<String, Object> stats = redisMonitoringService.getCacheStats();
+        Map<String, Object> stats = new HashMap<>(redisMonitoringService.getCacheStats());
+        if (cacheManager instanceof TwoLevelCacheManager twoLevel) {
+            stats.put("twoLevelBreakdown", twoLevel.getBreakdownStats());
+            stats.put("invalidationMetrics", twoLevel.getInvalidationMetrics());
+        }
         return ResponseEntity.ok(stats);
+    }
+
+    @PostMapping("/cache/stats/reset")
+    @Operation(summary = "重置二级缓存采样统计")
+    public ResponseEntity<Map<String, Object>> resetCacheStats() {
+        if (cacheManager instanceof TwoLevelCacheManager twoLevel) {
+            twoLevel.resetStats();
+        }
+        return ResponseEntity.ok(Map.of("success", true, "message", "二级缓存统计已重置"));
+    }
+
+    @GetMapping("/cache/invalidation-metrics")
+    @Operation(summary = "获取跨节点失效广播传播延迟指标")
+    public ResponseEntity<Map<String, Object>> getInvalidationMetrics() {
+        if (cacheManager instanceof TwoLevelCacheManager twoLevel) {
+            return ResponseEntity.ok(twoLevel.getInvalidationMetrics());
+        }
+        return ResponseEntity.ok(Map.of("sampleCount", 0));
+    }
+
+    @GetMapping("/outbox/dead")
+    @Operation(summary = "查询 Outbox 死信事件")
+    public ResponseEntity<?> listDeadOutboxEvents(@RequestParam(name = "limit", defaultValue = "20") int limit) {
+        if (syncOutboxDispatcher == null) {
+            return ResponseEntity.ok(java.util.List.of());
+        }
+        return ResponseEntity.ok(syncOutboxDispatcher.listDeadEvents(limit));
+    }
+
+    @PostMapping("/outbox/{id}/replay")
+    @Operation(summary = "重放指定 Outbox 事件")
+    public ResponseEntity<Map<String, Object>> replayOutboxEvent(@PathVariable("id") long id) {
+        boolean ok = syncOutboxDispatcher != null && syncOutboxDispatcher.replayEvent(id);
+        return ok
+                ? ResponseEntity.ok(Map.of("success", true, "id", id))
+                : ResponseEntity.notFound().build();
     }
 
     @GetMapping("/health")
@@ -133,5 +188,19 @@ public class MonitoringController {
             result.put("timestamp", System.currentTimeMillis());
             return ResponseEntity.internalServerError().body(result);
         }
+    }
+
+    @PostMapping("/rag/reconcile-orphans")
+    @Operation(summary = "执行孤儿知识库数据对账", description = "扫描并清理已删除或退回草稿文章残留的向量切片、父块与图谱边")
+    public ResponseEntity<Map<String, Object>> reconcileOrphanedKnowledge() {
+        if (ragOrphanReconciler == null) {
+            return ResponseEntity.ok(Map.of("success", false, "message", "对账服务未启用"));
+        }
+        RagOrphanReconciler.ReconcileReport report = ragOrphanReconciler.reconcileOrphanedArticleKnowledge();
+        Map<String, Object> result = new HashMap<>();
+        result.put("success", true);
+        result.put("report", report);
+        result.put("timestamp", System.currentTimeMillis());
+        return ResponseEntity.ok(result);
     }
 }

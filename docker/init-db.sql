@@ -187,3 +187,187 @@ CREATE INDEX `idx_tags_deleted` ON `tags` (`deleted`);
 
 -- 设置字符集和排序规则
 ALTER DATABASE `community` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+-- 补充 V10-V16 扩展表结构（供容器冷启动初始化）
+CREATE TABLE IF NOT EXISTS `knowledge_documents` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `source_name` VARCHAR(255) NOT NULL,
+  `doc_type` VARCHAR(32) NOT NULL DEFAULT 'pdf',
+  `article_id` INT DEFAULT NULL,
+  `chunk_count` INT NOT NULL DEFAULT 0,
+  `chunk_ids` MEDIUMTEXT,
+  `file_size` BIGINT DEFAULT 0,
+  `embedding_model` VARCHAR(128) DEFAULT NULL,
+  `splitter_version` VARCHAR(64) DEFAULT NULL,
+  `synced_version` BIGINT NOT NULL DEFAULT 0,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_kd_user_type` (`user_id`, `doc_type`),
+  KEY `idx_kd_article` (`article_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `rag_parent_chunks` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `parent_key` VARCHAR(191) NOT NULL,
+  `user_id` BIGINT NOT NULL,
+  `doc_type` VARCHAR(32) NOT NULL DEFAULT 'upload',
+  `article_id` INT DEFAULT NULL,
+  `source_filename` VARCHAR(255) NOT NULL,
+  `section_title` VARCHAR(512) DEFAULT NULL,
+  `page_number` INT DEFAULT NULL,
+  `chunk_order` INT NOT NULL DEFAULT 0,
+  `content` MEDIUMTEXT NOT NULL,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_parent_key` (`parent_key`),
+  KEY `idx_rpc_user_source` (`user_id`, `source_filename`, `chunk_order`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `rag_conversation_messages` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `session_key` VARCHAR(191) NOT NULL,
+  `user_id` BIGINT NOT NULL,
+  `conversation_id` VARCHAR(128) NOT NULL,
+  `assistant_type` VARCHAR(32) NOT NULL DEFAULT 'rag',
+  `role` VARCHAR(16) NOT NULL,
+  `content` MEDIUMTEXT NOT NULL,
+  `rewritten_query` VARCHAR(512) DEFAULT NULL,
+  `citations_json` TEXT DEFAULT NULL,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_rcm_session` (`session_key`, `id`),
+  KEY `idx_rcm_user_type` (`user_id`, `assistant_type`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `rag_entity_edges` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `source_entity` VARCHAR(128) NOT NULL,
+  `relation` VARCHAR(32) NOT NULL,
+  `target_entity` VARCHAR(128) NOT NULL,
+  `source_filename` VARCHAR(255) NOT NULL,
+  `doc_type` VARCHAR(32) NOT NULL DEFAULT 'upload',
+  `parent_key` VARCHAR(191) DEFAULT NULL,
+  `weight` DOUBLE NOT NULL DEFAULT 1.0,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_rag_edge_user_src` (`user_id`, `source_entity`, `weight`),
+  KEY `idx_rag_edge_user_dst` (`user_id`, `target_entity`, `weight`),
+  KEY `idx_rag_edge_doc_src` (`doc_type`, `source_entity`, `weight`),
+  KEY `idx_rag_edge_doc_dst` (`doc_type`, `target_entity`, `weight`),
+  KEY `idx_rag_edge_user_file` (`user_id`, `doc_type`, `source_filename`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `rag_entity_stats` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `doc_type` VARCHAR(32) NOT NULL DEFAULT 'upload',
+  `entity` VARCHAR(128) NOT NULL,
+  `doc_freq` INT NOT NULL DEFAULT 1,
+  `total_docs` INT NOT NULL DEFAULT 1,
+  `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_rag_entity_stats` (`user_id`, `doc_type`, `entity`),
+  KEY `idx_rag_entity_stats_entity` (`entity`, `doc_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `rag_feedback` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `conversation_id` VARCHAR(128) DEFAULT NULL,
+  `message_index` INT DEFAULT NULL,
+  `rating` VARCHAR(16) NOT NULL,
+  `comment` VARCHAR(512) DEFAULT NULL,
+  `query_text` VARCHAR(512) DEFAULT NULL,
+  `answer_excerpt` TEXT DEFAULT NULL,
+  `citations_json` TEXT DEFAULT NULL,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_rag_fb_user_rating` (`user_id`, `rating`, `gmt_create`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `sync_outbox` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `event_id` VARCHAR(64) NOT NULL,
+  `aggregate_type` VARCHAR(32) NOT NULL,
+  `aggregate_id` BIGINT NOT NULL,
+  `user_id` BIGINT NOT NULL,
+  `target_channel` VARCHAR(32) NOT NULL,
+  `event_type` VARCHAR(32) NOT NULL,
+  `entity_version` BIGINT NOT NULL,
+  `payload` MEDIUMTEXT NULL,
+  `status` VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+  `retry_count` INT NOT NULL DEFAULT 0,
+  `max_retries` INT NOT NULL DEFAULT 6,
+  `next_retry_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `locked_by` VARCHAR(64) NULL,
+  `locked_at` DATETIME NULL,
+  `last_error` VARCHAR(1024) NULL,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_outbox_event_id` (`event_id`),
+  KEY `idx_outbox_poll` (`status`, `next_retry_at`, `id`),
+  KEY `idx_outbox_aggregate` (`aggregate_type`, `aggregate_id`, `target_channel`, `entity_version`),
+  KEY `idx_outbox_stale_lock` (`status`, `locked_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `iot_devices` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `device_id` VARCHAR(64) NOT NULL,
+  `device_name` VARCHAR(128) NOT NULL,
+  `protocol` VARCHAR(32) NOT NULL,
+  `status` VARCHAR(24) NOT NULL DEFAULT 'ONLINE',
+  `firmware_version` VARCHAR(32) NULL,
+  `last_rssi` INT NULL,
+  `last_temp_c` DOUBLE NULL,
+  `last_humidity_pct` DOUBLE NULL,
+  `last_heap_kb` INT NULL,
+  `last_crc_error_rate` DOUBLE NULL DEFAULT 0.0,
+  `last_packet_loss_pct` DOUBLE NULL DEFAULT 0.0,
+  `last_heartbeat_at` DATETIME NULL,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_iot_device_id` (`device_id`),
+  KEY `idx_iot_device_status` (`status`, `last_heartbeat_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `iot_telemetry_logs` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `device_id` VARCHAR(64) NOT NULL,
+  `protocol` VARCHAR(32) NOT NULL,
+  `temperature_c` DOUBLE NULL,
+  `humidity_pct` DOUBLE NULL,
+  `rssi_dbm` INT NULL,
+  `free_heap_kb` INT NULL,
+  `crc_error_rate` DOUBLE NULL DEFAULT 0.0,
+  `packet_loss_pct` DOUBLE NULL DEFAULT 0.0,
+  `reconnect_count` INT NULL DEFAULT 0,
+  `raw_frame_hex` VARCHAR(512) NULL,
+  `recorded_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_iot_tel_device_time` (`device_id`, `recorded_at`),
+  KEY `idx_iot_tel_recorded_at` (`recorded_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `iot_fault_events` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `device_id` VARCHAR(64) NOT NULL,
+  `fault_type` VARCHAR(48) NOT NULL,
+  `severity` VARCHAR(16) NOT NULL DEFAULT 'WARN',
+  `summary` VARCHAR(256) NOT NULL,
+  `raw_frame_hex` VARCHAR(1024) NULL,
+  `diagnostic_json` TEXT NULL,
+  `suggested_rag_query` VARCHAR(256) NULL,
+  `ai_diagnosis` MEDIUMTEXT NULL,
+  `status` VARCHAR(24) NOT NULL DEFAULT 'OPEN',
+  `published_article_id` INT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `resolved_at` DATETIME NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_iot_fault_device_status` (`device_id`, `status`, `created_at`),
+  KEY `idx_iot_fault_type` (`fault_type`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

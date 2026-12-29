@@ -41,25 +41,26 @@ public class FileStorageServiceImpl implements FileStorageService {
             throw new IllegalArgumentException("File cannot be empty");
         }
 
-        // 创建子目录
         Path targetLocation = this.rootLocation;
         if (StringUtils.hasText(subDirectory)) {
-            targetLocation = targetLocation.resolve(subDirectory);
+            targetLocation = targetLocation.resolve(subDirectory).normalize();
+            if (!targetLocation.startsWith(this.rootLocation)) {
+                throw new SecurityException("Access denied: invalid upload subdirectory");
+            }
             Files.createDirectories(targetLocation);
         }
 
-        // 生成唯一文件名
         String originalFilename = StringUtils.cleanPath(Objects.requireNonNull(file.getOriginalFilename()));
         String fileExtension = extractExtension(originalFilename);
         String filename = UUID.randomUUID().toString() + "." + fileExtension;
 
-        // 保存文件
         try (InputStream inputStream = file.getInputStream()) {
-            Path filePath = targetLocation.resolve(filename);
+            Path filePath = targetLocation.resolve(filename).normalize();
+            if (!filePath.startsWith(this.rootLocation)) {
+                throw new SecurityException("Access denied: path traversal detected");
+            }
             Files.copy(inputStream, filePath, StandardCopyOption.REPLACE_EXISTING);
-
-            // 返回相对于存储根目录的路径
-            return subDirectory == null ? filename : subDirectory + "/" + filename;
+            return StringUtils.hasText(subDirectory) ? subDirectory + "/" + filename : filename;
         }
     }
 
@@ -70,7 +71,10 @@ public class FileStorageServiceImpl implements FileStorageService {
         }
 
         try {
-            Path path = this.rootLocation.resolve(filePath);
+            Path path = this.rootLocation.resolve(filePath).normalize();
+            if (!path.startsWith(this.rootLocation)) {
+                throw new SecurityException("Access denied: path traversal detected");
+            }
             return Files.deleteIfExists(path);
         } catch (IOException e) {
             return false;

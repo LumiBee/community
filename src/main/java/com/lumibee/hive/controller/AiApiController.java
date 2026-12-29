@@ -71,7 +71,7 @@ public class AiApiController {
     }
 
     @PostMapping("/generate-summary-deepseek")
-    @Operation(summary = "生成文章摘要", description = "使用 DeepSeek AI 模型为文章生成摘要")
+    @Operation(summary = "生成文章摘要", description = "使用大模型为文章生成摘要")
     @ApiResponses(value = {
         @ApiResponse(responseCode = "200", description = "摘要生成成功", 
                     content = @Content(schema = @Schema(implementation = SummaryResponse.class))),
@@ -81,23 +81,21 @@ public class AiApiController {
     public ResponseEntity<SummaryResponse> generateSummaryWithDeepSeek(
         @Parameter(description = "摘要生成请求数据") @RequestBody SummaryRequest request) {
         
-        if (request.getTextContent() == null || request.getTextContent().trim().isEmpty()) {
+        if (request == null || request.getTextContent() == null || request.getTextContent().trim().isEmpty()) {
             return ResponseEntity.badRequest().body(new SummaryResponse("文本内容不能为空。"));
         }
+        if (request.getTextContent().length() > 20_000) {
+            return ResponseEntity.badRequest().body(new SummaryResponse("文本长度超过 20000 字符上限。"));
+        }
+        int safeMaxLength = Math.min(Math.max(20, request.getMaxLength()), 500);
 
         try {
-            // 调用 DeepSeek 服务生成摘要
-            String summary = okHttpAiService.generateSummary(request.getTextContent(), request.getMaxLength());
-            
-            // 检查摘要是否有效
+            String summary = okHttpAiService.generateSummary(request.getTextContent(), safeMaxLength);
             if (summary == null || summary.trim().isEmpty() || summary.contains("生成摘要失败")) {
-                System.err.println("DeepSeek服务返回无效摘要: " + summary);
-                return ResponseEntity.status(500).body(new SummaryResponse("DeepSeek服务返回无效摘要"));
+                log.warn("摘要服务返回无效结果");
+                return ResponseEntity.status(500).body(new SummaryResponse("生成摘要失败，请稍后再试。"));
             }
-            
-            SummaryResponse response = new SummaryResponse(summary);
-            
-            return ResponseEntity.ok(response);
+            return ResponseEntity.ok(new SummaryResponse(summary));
         } catch (Exception e) {
             log.error("生成摘要失败", e);
             return ResponseEntity.status(500).body(new SummaryResponse("生成摘要失败，请稍后再试。"));

@@ -36,15 +36,11 @@ public class CacheBreakdownProtectionService {
      */
     private static final long NULL_CACHE_TTL = 60;
 
-    /**
-     * 锁等待时间（秒）
-     */
-    private static final long LOCK_WAIT_TIME = 10;
+    @org.springframework.beans.factory.annotation.Value("${hive.cache.breakdown-lock.enabled:true}")
+    private boolean breakdownLockEnabled = true;
 
-    /**
-     * 锁持有时间（秒）
-     */
-    private static final long LOCK_LEASE_TIME = 30;
+    private static final long LOCK_WAIT_TIME = 10;
+    private static final long LOCK_LEASE_TIME = -1;
 
     /**
      * 获取缓存数据，防止缓存击穿
@@ -94,15 +90,31 @@ public class CacheBreakdownProtectionService {
             return null;
         }
 
-        // 3. 使用分布式锁重建缓存
+        if (!breakdownLockEnabled) {
+            try {
+                T data = dataLoader.load();
+                if (data != null) {
+                    putToSpringCache(cacheName, key, data);
+                } else {
+                    cacheNullResult(cacheName, key);
+                }
+                return data;
+            } catch (Exception e) {
+                log.error("无锁模式加载数据失败: cacheName={}, key={}", cacheName, key, e);
+                throw new RuntimeException("数据加载失败", e);
+            }
+        }
+
+        // 3. 使用分布式锁重建缓存（leaseTime = -1 启用 Redisson Watchdog 自动续期）
         String lockKey = "lock:cache:" + cacheName + ":" + key;
         
         return distributedLockUtil.executeWithLock(lockKey, () -> {
-            // 双重检查：再次尝试从Spring Cache获取
             T doubleCheckData = getFromSpringCache(cacheName, key);
             if (doubleCheckData != null) {
-                log.debug("双重检查从Spring Cache获取数据成功: cacheName={}, key={}", cacheName, key);
                 return doubleCheckData;
+            }
+            if (isNullCached(cacheName, key)) {
+                return null;
             }
 
             try {

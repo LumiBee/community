@@ -53,6 +53,10 @@ public class DistributedLockUtil {
      * @param <T> 返回值类型
      * @return 操作结果
      */
+    public <T> T executeWithLock(String lockKey, Supplier<T> operation, long waitTime) {
+        return executeWithLock(lockKey, operation, waitTime, -1L);
+    }
+
     public <T> T executeWithLock(String lockKey, Supplier<T> operation, long waitTime, long leaseTime) {
         RLock lock = redissonClient.getLock(lockKey);
         

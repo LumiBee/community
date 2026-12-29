@@ -75,7 +75,8 @@ class KnowledgeGraphServiceTest {
         hop2Edge.setSourceFilename("自动清理缓存设计.md");
         hop2Edge.setWeight(1.35);
 
-        when(edgeMapper.selectList(any())).thenReturn(List.of(hop1Edge), List.of(hop2Edge));
+        when(edgeMapper.selectByEntitiesIndexed(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(List.of(hop1Edge), List.of(hop2Edge));
 
         RagParentChunk c1 = new RagParentChunk();
         c1.setParentKey("p-lock");
@@ -178,7 +179,8 @@ class KnowledgeGraphServiceTest {
         rareEdge.setSourceFilename("分布式锁使用指南.md");
         rareEdge.setWeight(1.0);
 
-        when(edgeMapper.selectList(any())).thenReturn(List.of(commonEdge, commonOtherDoc, rareEdge), List.of());
+        when(edgeMapper.selectByEntitiesIndexed(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyBoolean()))
+                .thenReturn(List.of(commonEdge, commonOtherDoc, rareEdge), List.of());
 
         RagParentChunk commonChunk = new RagParentChunk();
         commonChunk.setParentKey("p-common");
@@ -200,5 +202,40 @@ class KnowledgeGraphServiceTest {
                 1L, "Redis 和 Redisson 如何协同分布式锁？", null, 5, true);
         assertEquals(2, docs.size());
         assertEquals("p-rare", docs.get(0).getId());
+    }
+
+    @Test
+    void bipartitePprScoresConvergeAndNormalizesIotAliases() {
+        RagEntityEdgeMapper edgeMapper = mock(RagEntityEdgeMapper.class);
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+        KnowledgeGraphService service = new KnowledgeGraphService(providerOf(edgeMapper), providerOf(parentMapper));
+
+        assertEquals("modbus-rtu", service.normalizeEntity("Modbus RTU"));
+        assertEquals("rs-485", service.normalizeEntity("RS485"));
+        assertEquals("crc-16", service.normalizeEntity("CRC16"));
+        assertEquals("sht3x", service.normalizeEntity("SHT31"));
+
+        RagEntityEdge e1 = new RagEntityEdge();
+        e1.setSourceEntity("modbus-rtu");
+        e1.setTargetEntity("crc-16");
+        e1.setRelation("IMPLEMENTS");
+        e1.setParentKey("p-frame");
+        e1.setWeight(1.35);
+
+        RagEntityEdge e2 = new RagEntityEdge();
+        e2.setSourceEntity("crc-16");
+        e2.setTargetEntity("rs-485");
+        e2.setRelation("CAUSES");
+        e2.setParentKey("p-phy");
+        e2.setWeight(1.35);
+
+        Map<String, Double> scores = service.runBipartitePpr(
+                List.of("modbus-rtu"),
+                List.of(e1, e2),
+                Map.of("modbus-rtu", 1.2, "crc-16", 1.0, "rs-485", 0.9));
+
+        assertTrue(scores.containsKey("p-frame"));
+        assertTrue(scores.containsKey("p-phy"));
+        assertTrue(scores.get("p-frame") > scores.get("p-phy"));
     }
 }

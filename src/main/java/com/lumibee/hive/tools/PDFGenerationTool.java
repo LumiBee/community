@@ -18,22 +18,27 @@ import java.util.Set;
 public class PDFGenerationTool {
 
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of(".pdf");
+    private static final int MAX_CONTENT_LENGTH = 100_000;
 
-    @Tool(description = "Generate a PDF file with given content inside the sandbox", returnDirect = true)
+    @Tool(description = "Generate a PDF file inside the current user's isolated sandbox", returnDirect = true)
     public String generatePDF(
             @ToolParam(description = "Name of the PDF file to save (must end with .pdf)") String fileName,
             @ToolParam(description = "Content to be included in the PDF") String content) {
+        if (content != null && content.length() > MAX_CONTENT_LENGTH) {
+            return "Error generating PDF: content exceeds maximum allowed length";
+        }
         Path baseDir = Paths.get(FileConstant.FILE_SAVE_DIR, "pdf");
         try {
-            Path target = ToolSecurityUtil.resolveSafeChildPath(baseDir, fileName, ALLOWED_EXTENSIONS);
+            Long userId = AgentUserContext.getCurrentUserId();
+            Path userDir = ToolSecurityUtil.resolveUserSandboxDir(baseDir, userId);
+            Path target = ToolSecurityUtil.resolveSafeChildPath(userDir, fileName, ALLOWED_EXTENSIONS);
             FileUtil.mkParentDirs(target.toFile());
             try (PdfWriter writer = new PdfWriter(target.toFile());
                  PdfDocument pdf = new PdfDocument(writer);
                  Document document = new Document(pdf)) {
                 PdfFont font = PdfFontFactory.createFont("STSongStd-Light", "UniGB-UCS2-H");
                 document.setFont(font);
-                Paragraph paragraph = new Paragraph(content == null ? "" : content);
-                document.add(paragraph);
+                document.add(new Paragraph(content == null ? "" : content));
             }
             return "PDF generated successfully to: " + target.getFileName();
         } catch (Exception e) {

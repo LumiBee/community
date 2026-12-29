@@ -4,28 +4,26 @@ import com.lumibee.hive.config.SlugGenerator;
 import com.lumibee.hive.dto.ArticleExcerptDTO;
 import com.lumibee.hive.dto.ArticlePublishRequestDTO;
 import com.lumibee.hive.mapper.ArticleMapper;
-import com.lumibee.hive.mapper.UserMapper;
+import com.lumibee.hive.mapper.CommentMapper;
 import com.lumibee.hive.model.Article;
-import com.lumibee.hive.model.ArticleDocument;
+import com.lumibee.hive.model.Comments;
 import com.lumibee.hive.model.Tag;
-import com.lumibee.hive.model.User;
-import com.lumibee.hive.rag.ArticleKnowledgeSyncListener;
-import com.lumibee.hive.service.ArticleRepository;
 import com.lumibee.hive.service.RedisClearCacheService;
 import com.lumibee.hive.service.RedisCounterService;
 import com.lumibee.hive.service.RedisPopularArticleService;
 import com.lumibee.hive.service.TagService;
 import com.lumibee.hive.service.UserService;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Set;
 
 /**
- * 文章发布/更新后的异步副作用与索引/缓存/标签同步协作者。
+ * 文章发布/更新后的缓存、热门榜与标签协作者。
+ * ES 全文与 RAG 知识库同步统一交由 Transactional Outbox 事务表持久化投递。
  */
 @Component
 @Log4j2
@@ -33,14 +31,12 @@ public class ArticlePublishHelper {
 
     @Autowired
     private ArticleMapper articleMapper;
-    @Autowired
-    private UserMapper userMapper;
+    @Autowired(required = false)
+    private CommentMapper commentMapper;
     @Autowired
     private TagService tagService;
     @Autowired
     private UserService userService;
-    @Autowired
-    private ArticleRepository articleRepository;
     @Autowired
     private RedisClearCacheService redisClearCacheService;
     @Autowired
@@ -49,8 +45,6 @@ public class ArticlePublishHelper {
     private RedisPopularArticleService redisPopularArticleService;
     @Autowired
     private ArticleDtoAssembler articleDtoAssembler;
-    @Autowired(required = false)
-    private ApplicationEventPublisher eventPublisher;
 
     public String createUniqueSlug(String title) {
         String baseSlug = SlugGenerator.generateSlug(title);
@@ -61,7 +55,8 @@ public class ArticlePublishHelper {
         String potentialSlug = baseSlug;
         int count = 0;
         while (articleMapper.selectBySlug(potentialSlug)) {
-            potentialSlug = potentialSlug + "-" + count++;
+            count++;
+            potentialSlug = baseSlug + "-" + count;
         }
         return potentialSlug;
     }
@@ -74,17 +69,18 @@ public class ArticlePublishHelper {
         Integer articleId = article.getArticleId();
 
         processCacheUpdateOperations(article, requestDTO, userId, isNewArticle);
-        processSearchSyncOperations(article, requestDTO, userId);
+        processTagSyncOperations(articleId, requestDTO.getTagsName());
 
-        if (requestDTO.getTagsName() != null && !requestDTO.getTagsName().isEmpty()) {
-            processTagSyncOperations(articleId, requestDTO.getTagsName());
-        }
-
-        userService.changePoints(userId, 5, "用户新发布了一篇文章");
-
-        if (eventPublisher != null && article.getStatus() == Article.ArticleStatus.published) {
-            eventPublisher.publishEvent(new ArticleKnowledgeSyncListener.ArticleSyncEvent(
-                    userId, article.getArticleId(), article.getTitle(), article.getContent()));
+        // 仅在首次发布时发放积分（数据库 points_awarded 条件更新保证幂等）
+        if (isNewArticle && article.getStatus() == Article.ArticleStatus.published) {
+            try {
+                int awarded = articleMapper.markPointsAwarded(articleId);
+                if (awarded > 0) {
+                    userService.changePoints(userId, 5, "用户首次发布文章");
+                }
+            } catch (Exception e) {
+                log.debug("首次发布积分发放跳过: articleId={}, err={}", articleId, e.getMessage());
+            }
         }
     }
 
@@ -97,17 +93,30 @@ public class ArticlePublishHelper {
 
         if (isNewArticle) {
             redisCounterService.incrementUserArticle(userId);
+            redisPopularArticleService.updateArticlePopularity(articleId, 0, 0, 0, article.getGmtCreate());
+        } else {
+            try {
+                int viewCount = redisCounterService.getArticleViewCount(articleId);
+                int likeCount = redisCounterService.existsArticleLikeCount(articleId)
+                        ? redisCounterService.getArticleLikeCount(articleId)
+                        : (articleMapper.countLikes(articleId) != null ? articleMapper.countLikes(articleId) : 0);
+                int commentCount = 0;
+                if (commentMapper != null) {
+                    Long count = commentMapper.selectCount(new LambdaQueryWrapper<Comments>()
+                            .eq(Comments::getArticleId, articleId)
+                            .eq(Comments::getDeleted, 0));
+                    commentCount = count != null ? count.intValue() : 0;
+                }
+                redisPopularArticleService.updateArticlePopularity(
+                        articleId, viewCount, likeCount, commentCount, article.getGmtCreate());
+            } catch (Exception e) {
+                log.debug("更新文章热度分数跳过: articleId={}, err={}", articleId, e.getMessage());
+            }
         }
-        if (requestDTO.getPortfolioName() != null && !requestDTO.getPortfolioName().isEmpty()) {
-            redisCounterService.incrementPortfolioArticle(article.getPortfolioId());
-        }
-
-        redisPopularArticleService.updateArticlePopularity(articleId, 0, 0, 0, article.getGmtCreate());
 
         try {
             ArticleExcerptDTO articleExcerpt = articleDtoAssembler.convertToExcerptDTO(article);
             redisPopularArticleService.syncPopularArticleCache(articleExcerpt);
-            log.debug("同步文章摘要缓存成功: articleId={}", articleId);
         } catch (Exception e) {
             log.error("同步文章摘要缓存失败: articleId={}", articleId, e);
         }
@@ -116,51 +125,18 @@ public class ArticlePublishHelper {
         redisClearCacheService.clearUserArticleCaches(userId);
     }
 
-    public void processSearchSyncOperations(Article article, ArticlePublishRequestDTO requestDTO, Long userId) {
-        try {
-            User user = userMapper.selectById(userId);
-            if (user == null) {
-                log.warn("用户不存在，跳过搜索同步: userId={}", userId);
-                return;
-            }
-
-            ArticleDocument searchDoc = new ArticleDocument();
-            searchDoc.setId(article.getArticleId());
-            searchDoc.setTitle(requestDTO.getTitle());
-            searchDoc.setContent(requestDTO.getContent());
-            searchDoc.setExcerpt(requestDTO.getExcerpt());
-            searchDoc.setSlug(article.getSlug());
-            searchDoc.setLikes(article.getLikes());
-            searchDoc.setViewCount(article.getViewCount());
-            searchDoc.setUserId(userId);
-            searchDoc.setUserName(user.getName());
-            searchDoc.setAvatarUrl(user.getAvatarUrl());
-            searchDoc.setGmtModified(article.getGmtModified() != null ? article.getGmtModified().toString() : null);
-            searchDoc.setBackgroundUrl(article.getBackgroundUrl());
-
-            articleRepository.save(searchDoc);
-            log.info("搜索同步操作处理完成: articleId={}, title={}", article.getArticleId(), requestDTO.getTitle());
-        } catch (Exception e) {
-            log.error("搜索同步操作处理失败: articleId={}", article.getArticleId(), e);
-        }
-    }
-
     public void processTagSyncOperations(Integer articleId, List<String> tagNames) {
         try {
-            if (tagNames == null || tagNames.isEmpty()) {
-                log.info("标签列表为空，跳过标签同步: articleId={}", articleId);
-                return;
-            }
-
             articleMapper.deleteArticleTagByArticleId(articleId);
-            Set<Tag> tags = tagService.selectOrCreateTags(tagNames);
-            for (Tag tag : tags) {
-                if (tag != null) {
-                    tagService.insertTagArticleRelation(articleId, tag.getTagId());
+            if (tagNames != null && !tagNames.isEmpty()) {
+                Set<Tag> tags = tagService.selectOrCreateTags(tagNames);
+                for (Tag tag : tags) {
+                    if (tag != null) {
+                        tagService.insertTagArticleRelation(articleId, tag.getTagId());
+                    }
                 }
             }
-
-            log.info("标签同步操作处理完成: articleId={}, tagNames={}", articleId, tagNames);
+            redisClearCacheService.clearArticleTagsCaches(articleId);
             redisClearCacheService.clearAllTagListCaches();
         } catch (Exception e) {
             log.error("标签同步操作处理失败: articleId={}, tagNames={}", articleId, tagNames, e);

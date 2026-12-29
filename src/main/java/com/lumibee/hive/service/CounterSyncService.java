@@ -51,10 +51,8 @@ public class CounterSyncService {
 
             for (String key : counterKeys) {
                 String cleanKey = key.replace("hive::counter::", "");
-                Integer count = redisCounterService.getCount(cleanKey);
+                Integer count = redisCounterService.getCountOrNull(cleanKey);
 
-                // 如果 count 为 null，说明在遍历 keys 和获取 value 之间该 key 已过期或被删除
-                // 此时不应进行同步，否则会错误地写入 0（如果默认返回 0）或抛出异常
                 if (count == null) {
                     log.debug("计数器 {} 已失效，跳过同步", cleanKey);
                     skippedCount++;
@@ -94,10 +92,7 @@ public class CounterSyncService {
                     return SyncResult.SKIPPED;
                 }
 
-                Article article = new Article();
-                article.setArticleId(articleId);
-                article.setViewCount(count);
-                int updated = articleMapper.updateById(article);
+                int updated = articleMapper.updateViewCountMonotonic(articleId, count);
 
                 if (updated > 0) {
                     log.debug("同步文章 {} 阅读量: {} (原值: {})", articleId, count, existingArticle.getViewCount());

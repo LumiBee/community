@@ -109,4 +109,53 @@ class MarkdownSectionSplitterTest {
         assertEquals(1, pdfResult.parents().get(0).pageNumber());
         assertEquals(2, pdfResult.childDocuments().get(1).getMetadata().get("page_number"));
     }
+
+    @Test
+    void splitsIotMarkdownTableWithDualRepresentationAndCarriesHeadingsAcrossPages() {
+        String md = """
+                ## Modbus 异常码
+
+                | 异常码 | 名称 | 说明 |
+                | --- | --- | --- |
+                | 0x01 | 非法功能码 | 设备不支持请求的功能码 |
+                | 0x02 | 非法数据地址 | 寄存器地址超出允许范围 |
+                """;
+        MarkdownSectionSplitter splitter = new MarkdownSectionSplitter();
+        MarkdownSectionSplitter.ParentChildResult res = splitter.splitParentChild(
+                "modbus.md", md, Map.of("doc_type", "markdown"), "u1:iot");
+
+        assertEquals(1, res.parents().size());
+        assertTrue(res.parents().get(0).content().contains("| 异常码 | 名称 | 说明 |"));
+        Document kvChild = res.childDocuments().stream()
+                .filter(d -> "table_kv".equals(d.getMetadata().get("chunk_type")))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(kvChild.getText().contains("[错误码表]"));
+        assertTrue(kvChild.getText().contains("异常码=0x02"));
+
+        MarkdownSectionSplitter.ParentChildResult paged = splitter.splitPagesParentChild(
+                "manual.pdf",
+                List.of(
+                        new MarkdownSectionSplitter.PageSectionInput(1, "# 第一章 协议栈\n\n## 帧格式\n\n帧头与地址定义。"),
+                        new MarkdownSectionSplitter.PageSectionInput(2, "CRC16 校验码紧跟在数据域之后。")),
+                Map.of("doc_type", "pdf"),
+                "u1:pdf");
+        assertTrue(paged.parents().get(1).sectionTitle().contains("第一章 协议栈 > 帧格式"));
+    }
+
+    @Test
+    void hardWindowSplitCoversEntireTextWithoutDroppingCharacters() {
+        MarkdownSectionSplitter splitter = new MarkdownSectionSplitter();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            sb.append("SENTENCE_").append(i).append("物联网边缘节点遥测数据校验。");
+        }
+        String text = sb.toString();
+        List<String> pieces = splitter.hardWindowSplit(text, 160, 40);
+        assertTrue(pieces.size() > 3);
+        for (int i = 0; i < 40; i++) {
+            String marker = "SENTENCE_" + i;
+            assertTrue(pieces.stream().anyMatch(p -> p.contains(marker)), "Missing marker: " + marker);
+        }
+    }
 }

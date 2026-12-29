@@ -23,6 +23,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,7 +45,9 @@ public class DashScopeRerankClient {
     private static final MediaType JSON_MEDIA = MediaType.get("application/json; charset=utf-8");
     private static final int MAX_DOC_CHARS = 1800;
     private static final double SCORE_GAP_RATIO = 0.38;
-    private static final Pattern TERM_PATTERN = Pattern.compile("[a-zA-Z0-9_+#.-]{2,}|[\\u4e00-\\u9fa5]{2,}");
+    private static final int CIRCUIT_FAILURE_THRESHOLD = 2;
+    private static final long CIRCUIT_COOLDOWN_MS = 30_000L;
+    private static final Pattern TERM_PATTERN = Pattern.compile("[a-zA-Z0-9_+#.-]{2,}|[\\u4e00-\\u9fa5]+");
 
     private final OkHttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -54,6 +58,10 @@ public class DashScopeRerankClient {
     private final String siliconFlowModel;
     private final boolean enabled;
     private final double minScore;
+    private final AtomicInteger sfConsecutiveFailures = new AtomicInteger(0);
+    private final AtomicLong sfOpenUntilMs = new AtomicLong(0L);
+    private final AtomicInteger dsConsecutiveFailures = new AtomicInteger(0);
+    private final AtomicLong dsOpenUntilMs = new AtomicLong(0L);
 
     public DashScopeRerankClient(
             ObjectMapper objectMapper,
@@ -73,8 +81,8 @@ public class DashScopeRerankClient {
         this.enabled = enabled;
         this.minScore = minScore;
         this.httpClient = new OkHttpClient.Builder()
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
                 .build();
     }
 
@@ -125,17 +133,31 @@ public class DashScopeRerankClient {
             docTexts.add(extractBestWindow(text, query, MAX_DOC_CHARS));
         }
 
-        // 优先走硅基流动（provider=siliconflow 或 provider=auto 且已配置 SILICONFLOW_API_KEY）
-        if (("siliconflow".equals(provider) || "auto".equals(provider)) && hasSiliconFlowKey()) {
+        if (("siliconflow".equals(provider) || "auto".equals(provider))
+                && hasSiliconFlowKey()
+                && !isChannelOpen(sfOpenUntilMs)) {
             RerankOutcome sfOutcome = callSiliconFlow(query, candidates, docTexts, topK, applyThresholdFilter);
-            if (sfOutcome.isApplied() || "siliconflow".equals(provider)) {
+            if (sfOutcome.isApplied()) {
+                resetChannel(sfConsecutiveFailures, sfOpenUntilMs);
+                return sfOutcome;
+            }
+            recordChannelFailure(sfConsecutiveFailures, sfOpenUntilMs, "SiliconFlow");
+            if ("siliconflow".equals(provider)) {
                 return sfOutcome;
             }
             log.warn("SiliconFlow Rerank 失败，自动回退至阿里云百炼 ({})", dashScopeModel);
         }
 
-        if (("dashscope".equals(provider) || "auto".equals(provider)) && hasDashScopeKey()) {
-            return callDashScope(query, candidates, docTexts, topK, applyThresholdFilter);
+        if (("dashscope".equals(provider) || "auto".equals(provider))
+                && hasDashScopeKey()
+                && !isChannelOpen(dsOpenUntilMs)) {
+            RerankOutcome dsOutcome = callDashScope(query, candidates, docTexts, topK, applyThresholdFilter);
+            if (dsOutcome.isApplied()) {
+                resetChannel(dsConsecutiveFailures, dsOpenUntilMs);
+            } else {
+                recordChannelFailure(dsConsecutiveFailures, dsOpenUntilMs, "DashScope");
+            }
+            return dsOutcome;
         }
 
         return new RerankOutcome(false, candidates, Map.of());
@@ -230,15 +252,22 @@ public class DashScopeRerankClient {
         Map<String, Double> scoreByKey = new HashMap<>();
 
         for (JsonNode item : results) {
+            if (!item.has("index") || !item.has("relevance_score")) {
+                continue;
+            }
             int idx = item.path("index").asInt(-1);
-            double score = item.path("relevance_score").asDouble(0.0);
-            if (idx < 0 || idx >= candidates.size()) {
+            double score = item.path("relevance_score").asDouble(Double.NaN);
+            if (idx < 0 || idx >= candidates.size() || !Double.isFinite(score)) {
                 continue;
             }
             Document orig = candidates.get(idx);
             String key = keyOf(orig);
             scoreByKey.put(key, score);
             allScored.add(new ScoredEntry(orig, score));
+        }
+
+        if (allScored.isEmpty()) {
+            return new RerankOutcome(false, candidates, Map.of());
         }
 
         allScored.sort(Comparator.comparingDouble(ScoredEntry::score).reversed());
@@ -286,28 +315,84 @@ public class DashScopeRerankClient {
             return text;
         }
 
-        Set<String> terms = new HashSet<>();
-        if (query != null) {
-            Matcher m = TERM_PATTERN.matcher(query.toLowerCase(Locale.ROOT));
-            while (m.find()) {
-                terms.add(m.group());
-            }
+        Set<String> ngrams = extractQueryNgrams(query);
+        if (ngrams.isEmpty()) {
+            return headerPrefix + body.substring(0, budget);
         }
 
         String lowerBody = body.toLowerCase(Locale.ROOT);
-        int earliestMatch = -1;
-        for (String term : terms) {
-            int pos = lowerBody.indexOf(term);
-            if (pos >= 0 && (earliestMatch < 0 || pos < earliestMatch)) {
-                earliestMatch = pos;
+        int stride = Math.max(120, budget / 4);
+        int bestStart = 0;
+        double bestDensity = -1.0;
+
+        for (int start = 0; start < body.length(); start += stride) {
+            int end = Math.min(body.length(), start + budget);
+            String window = lowerBody.substring(start, end);
+            double score = 0.0;
+            for (String gram : ngrams) {
+                if (window.contains(gram)) {
+                    score += gram.length() >= 3 ? 1.5 : 1.0;
+                }
+            }
+            if (score > bestDensity) {
+                bestDensity = score;
+                bestStart = start;
+            }
+            if (end >= body.length()) {
+                break;
             }
         }
 
-        if (earliestMatch < 0 || earliestMatch < budget / 2) {
+        if (bestDensity <= 0.0) {
             return headerPrefix + body.substring(0, budget);
         }
-        int start = Math.max(0, Math.min(body.length() - budget, earliestMatch - budget / 3));
-        return headerPrefix + body.substring(start, start + budget);
+        int clampedStart = Math.max(0, Math.min(body.length() - budget, bestStart));
+        return headerPrefix + body.substring(clampedStart, clampedStart + budget);
+    }
+
+    private Set<String> extractQueryNgrams(String query) {
+        Set<String> grams = new HashSet<>();
+        if (query == null || query.isBlank()) {
+            return grams;
+        }
+        Matcher m = TERM_PATTERN.matcher(query.toLowerCase(Locale.ROOT));
+        while (m.find()) {
+            String token = m.group();
+            if (token.matches("[\\u4e00-\\u9fa5]+")) {
+                if (token.length() <= 3) {
+                    if (token.length() >= 2) {
+                        grams.add(token);
+                    }
+                } else {
+                    for (int i = 0; i <= token.length() - 2; i++) {
+                        grams.add(token.substring(i, i + 2));
+                    }
+                    for (int i = 0; i <= token.length() - 3; i++) {
+                        grams.add(token.substring(i, i + 3));
+                    }
+                }
+            } else if (token.length() >= 2) {
+                grams.add(token);
+            }
+        }
+        return grams;
+    }
+
+    private boolean isChannelOpen(AtomicLong openUntilMs) {
+        long until = openUntilMs.get();
+        return until > 0L && System.currentTimeMillis() < until;
+    }
+
+    private void resetChannel(AtomicInteger failures, AtomicLong openUntilMs) {
+        failures.set(0);
+        openUntilMs.set(0L);
+    }
+
+    private void recordChannelFailure(AtomicInteger failures, AtomicLong openUntilMs, String channel) {
+        if (failures.incrementAndGet() >= CIRCUIT_FAILURE_THRESHOLD) {
+            openUntilMs.set(System.currentTimeMillis() + CIRCUIT_COOLDOWN_MS);
+            log.warn("{} Rerank 连续失败达到阈值，触发 {}s 冷却熔断", channel, CIRCUIT_COOLDOWN_MS / 1000L);
+        }
     }
 
     private String keyOf(Document doc) {

@@ -8,6 +8,7 @@ import com.lumibee.hive.service.RagChatService;
 import com.lumibee.hive.service.RagConversationService;
 import com.lumibee.hive.service.RagEvaluationService;
 import com.lumibee.hive.service.UserService;
+import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -82,11 +83,13 @@ class RagControllerStreamTest {
         RagController controller = new RagController(
                 kbService, ragChatService, evalService, userService, new ObjectMapper(), providerOf(convService));
 
+        HttpServletResponse response = mock(HttpServletResponse.class);
         long startNanos = System.nanoTime();
-        SseEmitter emitter = controller.streamChat("test", null, "advanced", "conv-1", null, false, principal);
+        SseEmitter emitter = controller.streamChat("test", null, "advanced", "conv-1", null, false, principal, response);
         long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
 
         assertNotNull(emitter);
+        org.mockito.Mockito.verify(response).setHeader("X-Accel-Buffering", "no");
         assertTrue(elapsedMs < 50, "streamChat 应异步调度检索而非阻塞 HTTP 线程, 实际耗时: " + elapsedMs + "ms");
         assertTrue(subscribedLatch.await(2, TimeUnit.SECONDS), "应异步订阅模型输出流");
 

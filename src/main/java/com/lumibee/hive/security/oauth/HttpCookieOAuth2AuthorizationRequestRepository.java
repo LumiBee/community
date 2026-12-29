@@ -84,6 +84,7 @@ public class HttpCookieOAuth2AuthorizationRequestRepository implements Authoriza
             payload.put("additionalParameters", authRequest.getAdditionalParameters());
             payload.put("authorizationRequestUri", authRequest.getAuthorizationRequestUri());
             payload.put("attributes", authRequest.getAttributes());
+            payload.put("exp", System.currentTimeMillis() + COOKIE_EXPIRE_SECONDS * 1000L);
 
             byte[] jsonBytes = objectMapper.writeValueAsBytes(payload);
             String encodedPayload = Base64.getUrlEncoder().withoutPadding().encodeToString(jsonBytes);
@@ -113,6 +114,12 @@ public class HttpCookieOAuth2AuthorizationRequestRepository implements Authoriza
 
             byte[] jsonBytes = Base64.getUrlDecoder().decode(encodedPayload);
             Map<String, Object> data = objectMapper.readValue(jsonBytes, new TypeReference<>() {});
+
+            Object expObj = data.get("exp");
+            if (expObj instanceof Number expNum && expNum.longValue() < System.currentTimeMillis()) {
+                log.warn("OAuth2 authorization request cookie expired");
+                return null;
+            }
 
             OAuth2AuthorizationRequest.Builder builder = OAuth2AuthorizationRequest.authorizationCode()
                     .authorizationUri((String) data.get("authorizationUri"))

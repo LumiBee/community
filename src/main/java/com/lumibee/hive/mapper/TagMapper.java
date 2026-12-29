@@ -9,15 +9,15 @@ import java.util.List;
 
 @Mapper
 public interface TagMapper extends BaseMapper<Tag> {
-    @Select("SELECT * FROM tags WHERE slug = #{slug} LIMIT 1")
+    @Select("SELECT * FROM tags WHERE slug = #{slug} AND deleted = 0 LIMIT 1")
     TagDTO selectBySlug(@Param("slug") String slug);
-    @Select("SELECT * FROM tags WHERE name = #{name} LIMIT 1")
+    @Select("SELECT * FROM tags WHERE name = #{name} AND deleted = 0 LIMIT 1")
     TagDTO selectByName(@Param("name") String name);
     @Select("SELECT t.tag_id, t.name, t.slug FROM tags t " +
             "INNER JOIN article_tags at ON t.tag_id = at.tag_id " +
-            "WHERE at.article_id = #{articleId}")
+            "WHERE at.article_id = #{articleId} AND t.deleted = 0")
     List<Tag> selectTagsByArticleId(@Param("articleId") Integer articleId);
-    @Select("SELECT * from tags ORDER BY article_count DESC LIMIT 20")
+    @Select("SELECT * FROM tags WHERE deleted = 0 ORDER BY article_count DESC LIMIT 50")
     List<TagDTO> selectAllTags();
     @Update("UPDATE tags SET article_count =#{currentCount} WHERE tag_id = #{tagId}")
     void updateArticleCount(@Param("tagId") Integer tagId, @Param("currentCount") Integer currentCount);

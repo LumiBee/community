@@ -351,4 +351,72 @@ class HybridRagRetrieverTest {
         verify(rewriter, never()).rewriteQueryWithHistory(any(), any());
         assertEquals(2, result.getDocuments().size());
     }
+
+    @Test
+    void nullUserIdFailsClosedWhenNotCommunityScoped() {
+        HybridRagRetriever retriever = new HybridRagRetriever(providerOf((QueryRewriter) null));
+        VectorStore vectorStore = mock(VectorStore.class);
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "MQTT 心跳", null, null, "advanced", List.of(), 5, true, false);
+
+        assertEquals("DENIED_NO_USER", result.getRouteType());
+        assertTrue(result.getDocuments().isEmpty());
+        verify(vectorStore, never()).similaritySearch(any(SearchRequest.class));
+    }
+
+    @Test
+    void parentHydrationIsolatesNeighborLookupByUserAndDocType() {
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+        RagParentChunk pUser1 = new RagParentChunk();
+        pUser1.setParentKey("u1:md:p1");
+        pUser1.setUserId(1L);
+        pUser1.setDocType("upload");
+        pUser1.setSourceFilename("shared.md");
+        pUser1.setChunkOrder(1);
+        pUser1.setContent("租户1内容。");
+
+        RagParentChunk pUser1Neighbor = new RagParentChunk();
+        pUser1Neighbor.setParentKey("u1:md:p0");
+        pUser1Neighbor.setUserId(1L);
+        pUser1Neighbor.setDocType("upload");
+        pUser1Neighbor.setSourceFilename("shared.md");
+        pUser1Neighbor.setChunkOrder(0);
+        pUser1Neighbor.setContent("租户1前置章节。");
+
+        RagParentChunk pUser2 = new RagParentChunk();
+        pUser2.setParentKey("u2:md:p1");
+        pUser2.setUserId(2L);
+        pUser2.setDocType("upload");
+        pUser2.setSourceFilename("shared.md");
+        pUser2.setChunkOrder(1);
+        pUser2.setContent("租户2机密内容。");
+
+        when(parentMapper.selectList(any())).thenReturn(
+                List.of(pUser1, pUser2),
+                List.of(pUser1Neighbor, pUser1),
+                List.of(pUser2));
+
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf((QueryRewriter) null),
+                providerOf((DashScopeRerankClient) null),
+                "hivelumi_knowledge",
+                providerOf(new QueryRouter()),
+                providerOf(parentMapper),
+                providerOf((RagRetrievalCacheService) null));
+
+        Document c1 = new Document("c1", "租户1片段", Map.of("source_filename", "shared.md", "parent_key", "u1:md:p1"));
+        Document c2 = new Document("c2", "租户2片段", Map.of("source_filename", "shared.md", "parent_key", "u2:md:p1"));
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(c1, c2));
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore, "shared 章节", 1L, null, "hybrid", List.of(), 5, true, true);
+
+        assertEquals(2, result.getDocuments().size());
+        verify(parentMapper, org.mockito.Mockito.times(3)).selectList(any());
+        assertTrue(result.getDocuments().stream()
+                .filter(d -> "c2".equals(d.getId()))
+                .noneMatch(d -> d.getText().contains("租户1前置章节")));
+    }
 }

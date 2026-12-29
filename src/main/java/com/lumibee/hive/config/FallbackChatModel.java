@@ -52,7 +52,8 @@ public class FallbackChatModel implements ChatModel {
             "(?i)(?:^|\\b(?:http|status(?:\\s*code)?)\\s*[:=]?\\s*)(401|402|403|404|429|5\\d{2})\\b|\\b(401|402|403|404|429|5\\d{2})\\s*-\\s*\\{");
 
     private static final List<String> NO_FALLBACK_KEYWORDS = List.of(
-            "invalid_api_key", "invalidapikey", "datainspectionfailed");
+            "invalid_api_key", "invalidapikey", "datainspectionfailed",
+            "context_length_exceeded", "maximum context length", "invalid_request_error");
 
     private static final List<String> QUOTA_OR_UNAVAILABLE_KEYWORDS = List.of(
             "allocationquota", "freetieronly", "free_tier", "free tier",
@@ -153,7 +154,7 @@ public class FallbackChatModel implements ChatModel {
 
     @Override
     public ChatResponse call(Prompt prompt) {
-        List<String> candidates = resolveCandidates();
+        List<String> candidates = resolveCandidates(prompt);
         for (int i = 0; i < candidates.size(); i++) {
             String modelName = candidates.get(i);
             try {
@@ -176,7 +177,7 @@ public class FallbackChatModel implements ChatModel {
 
     @Override
     public Flux<ChatResponse> stream(Prompt prompt) {
-        return Flux.defer(() -> streamWithCandidate(prompt, resolveCandidates(), 0));
+        return Flux.defer(() -> streamWithCandidate(prompt, resolveCandidates(prompt), 0));
     }
 
     private Flux<ChatResponse> streamWithCandidate(Prompt prompt, List<String> candidates, int index) {
@@ -229,6 +230,29 @@ public class FallbackChatModel implements ChatModel {
     private String resolvePreferredModel() {
         List<String> candidates = resolveCandidates();
         return candidates.get(0);
+    }
+
+    List<String> resolveCandidates(Prompt prompt) {
+        List<String> base = resolveCandidates();
+        if (prompt == null || prompt.getOptions() == null) {
+            return base;
+        }
+        String requested = prompt.getOptions().getModel();
+        if (requested == null || requested.isBlank()) {
+            return base;
+        }
+        Instant until = cooldownUntil.get(requested);
+        if (until != null && until.isAfter(clock.instant())) {
+            return base;
+        }
+        List<String> prioritized = new ArrayList<>();
+        prioritized.add(requested);
+        for (String model : base) {
+            if (!model.equals(requested)) {
+                prioritized.add(model);
+            }
+        }
+        return prioritized;
     }
 
     List<String> resolveCandidates() {
@@ -354,7 +378,7 @@ public class FallbackChatModel implements ChatModel {
 
         String combinedText = textBuilder.toString();
 
-        if (statusCodes.contains(401) || containsAny(combinedText, NO_FALLBACK_KEYWORDS)) {
+        if (statusCodes.contains(400) || statusCodes.contains(401) || containsAny(combinedText, NO_FALLBACK_KEYWORDS)) {
             return FailureDisposition.NO_FALLBACK;
         }
         // 优先识别额度耗尽/停用等硬限制（百炼部分配额耗尽错误可能伴随 429 状态码）

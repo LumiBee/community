@@ -40,6 +40,14 @@ public interface ArticleService {
 
     ArticleDetailsDTO selectDraftById(int articleId);
 
+    default ArticleDetailsDTO selectDraftById(int articleId, long userId) {
+        ArticleDetailsDTO draft = selectDraftById(articleId);
+        if (draft == null || draft.getUserId() == null || !draft.getUserId().equals(userId)) {
+            return null;
+        }
+        return draft;
+    }
+
     ArticleDetailsDTO updateArticle(int articleId, ArticlePublishRequestDTO requestDTO, long userId);
 
     ArticleDetailsDTO deleteArticleById(int articleId, long userId);

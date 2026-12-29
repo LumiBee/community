@@ -23,6 +23,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
@@ -488,15 +490,20 @@ public class KnowledgeBaseService {
      */
     public Map<String, Object> seedBuiltInIotCorpus(Long userId) throws IOException {
         requireVectorStore();
-        List<String> filenames = List.of(
-                "MQTT物联网通信协议与心跳重连实战.md",
-                "ESP32与STM32低功耗边缘网关数据采集设计.md");
+        PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
+        Resource[] resources = resolver.getResources("classpath*:rag/iot-corpus/*.md");
+        List<Resource> sorted = new ArrayList<>(List.of(resources));
+        sorted.sort((a, b) -> {
+            String na = a.getFilename() != null ? a.getFilename() : "";
+            String nb = b.getFilename() != null ? b.getFilename() : "";
+            return na.compareTo(nb);
+        });
 
         List<KnowledgeDocumentDTO> seeded = new ArrayList<>();
         int totalChunks = 0;
-        for (String name : filenames) {
-            ClassPathResource resource = new ClassPathResource("rag/iot-corpus/" + name);
-            if (!resource.exists()) {
+        for (Resource resource : sorted) {
+            String name = resource.getFilename();
+            if (name == null || name.isBlank() || !resource.exists()) {
                 continue;
             }
             try (InputStream is = resource.getInputStream()) {
@@ -585,17 +592,31 @@ public class KnowledgeBaseService {
             }
         }
 
-        for (int start = 0; start < total; start += VECTOR_BATCH_SIZE) {
-            int end = Math.min(total, start + VECTOR_BATCH_SIZE);
-            vectorStore.accept(chunkedDocuments.subList(start, end));
-        }
-
         VectorIndexInitializer initializer = vectorIndexInitializerProvider.getIfAvailable();
         if (initializer != null) {
-            initializer.ensureIkSubfieldIfNeeded();
+            initializer.ensureIndexAndIkReadySync();
         }
 
-        // 先写新向量再持久化 MySQL 事务；若 MySQL 回滚则补偿删除新写入的向量，避免旧向量已被删除且新向量变孤儿切片
+        List<String> writtenChunkIds = new ArrayList<>(total);
+        try {
+            for (int start = 0; start < total; start += VECTOR_BATCH_SIZE) {
+                int end = Math.min(total, start + VECTOR_BATCH_SIZE);
+                List<Document> batch = chunkedDocuments.subList(start, end);
+                vectorStore.accept(batch);
+                for (Document d : batch) {
+                    if (d.getId() != null) {
+                        writtenChunkIds.add(d.getId());
+                    }
+                }
+            }
+        } catch (RuntimeException ex) {
+            if (!writtenChunkIds.isEmpty()) {
+                deleteVectorsSafely(vectorStore, writtenChunkIds);
+            }
+            throw ex;
+        }
+
+        // 先写新向量再持久化 MySQL 事务；若 MySQL 回滚则补偿删除新写入的向量
         TransactionTemplate txTemplate = transactionTemplateProvider != null
                 ? transactionTemplateProvider.getIfAvailable()
                 : null;
@@ -609,7 +630,7 @@ public class KnowledgeBaseService {
                             existingList, existing, userId, sourceName, docType, articleId,
                             parentChunks, chunkedDocuments.size(), chunkIds, fileSize, splitterVersion);
         } catch (RuntimeException ex) {
-            deleteVectorsSafely(vectorStore, chunkIds);
+            deleteVectorsSafely(vectorStore, writtenChunkIds.isEmpty() ? chunkIds : writtenChunkIds);
             throw ex;
         }
 
@@ -663,20 +684,16 @@ public class KnowledgeBaseService {
         if (mapper == null || userId == null) {
             return;
         }
-        try {
-            if (articleId != null && "article".equals(docType)) {
-                mapper.delete(new LambdaQueryWrapper<RagParentChunk>()
-                        .eq(RagParentChunk::getUserId, userId)
-                        .eq(RagParentChunk::getArticleId, articleId)
-                        .eq(RagParentChunk::getDocType, docType));
-            } else {
-                mapper.delete(new LambdaQueryWrapper<RagParentChunk>()
-                        .eq(RagParentChunk::getUserId, userId)
-                        .eq(RagParentChunk::getSourceFilename, sourceName)
-                        .eq(RagParentChunk::getDocType, docType));
-            }
-        } catch (Exception e) {
-            log.debug("清理旧父级切片失败（已忽略）: {}", e.getMessage());
+        if (articleId != null && "article".equals(docType)) {
+            mapper.delete(new LambdaQueryWrapper<RagParentChunk>()
+                    .eq(RagParentChunk::getUserId, userId)
+                    .eq(RagParentChunk::getArticleId, articleId)
+                    .eq(RagParentChunk::getDocType, docType));
+        } else {
+            mapper.delete(new LambdaQueryWrapper<RagParentChunk>()
+                    .eq(RagParentChunk::getUserId, userId)
+                    .eq(RagParentChunk::getSourceFilename, sourceName)
+                    .eq(RagParentChunk::getDocType, docType));
         }
     }
 

@@ -10,9 +10,9 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 public interface PortfolioMapper extends BaseMapper<Portfolio> {
-    @Select("SELECT * FROM portfolio WHERE name = #{portfolioName} LIMIT 1")
+    @Select("SELECT * FROM portfolio WHERE name = #{portfolioName} AND deleted = 0 LIMIT 1")
     Portfolio selectByName(@Param("portfolioName") String portfolioName);
-    @Select("SELECT COUNT(*) FROM articles WHERE articles.portfolio_id = #{portfolioId}")
+    @Select("SELECT COUNT(*) FROM articles WHERE articles.portfolio_id = #{portfolioId} AND deleted = 0 AND status = 'published'")
     Integer countArticlesByPortfolioId(@Param("portfolioId") Integer portfolioId);
 
     @Select("<script>" +
@@ -38,6 +38,9 @@ public interface PortfolioMapper extends BaseMapper<Portfolio> {
                 ));
     }
 
-    @Select("Select slug, gmt_modified from portfolio where deleted = 0")
+    @Select("SELECT id, slug, gmt_modified FROM portfolio WHERE deleted = 0")
+    List<Portfolio> selectSitemapPortfolios();
+
+    @Select("SELECT slug FROM portfolio WHERE deleted = 0")
     List<String> selectSitemapDetails();
 }

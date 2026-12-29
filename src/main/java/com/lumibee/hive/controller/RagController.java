@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.InputStream;
@@ -240,8 +241,13 @@ public class RagController {
             @RequestParam(value = "conversationId", required = false) String conversationId,
             @RequestParam(value = "articleId", required = false) Integer articleId,
             @RequestParam(value = "includeCommunity", defaultValue = "false") boolean includeCommunity,
-            @AuthenticationPrincipal Principal principal) {
+            @AuthenticationPrincipal Principal principal,
+            HttpServletResponse response) {
 
+        if (response != null) {
+            response.setHeader("X-Accel-Buffering", "no");
+            response.setHeader("Cache-Control", "no-cache");
+        }
         SseEmitter emitter = new SseEmitter(300_000L);
         User currentUser = userService.getCurrentUserFromPrincipal(principal);
         Long userId = currentUser != null ? currentUser.getId() : null;
@@ -310,24 +316,25 @@ public class RagController {
             Disposable disposable = session.getAnswerStream()
                     .subscribe(
                             content -> {
-                                if (terminated.get()) {
+                                if (terminated.get() || content == null) {
                                     return;
                                 }
-                                try {
-                                    emitter.send(content);
-                                } catch (Exception e) {
-                                    log.debug("客户端已断开 RAG SSE 连接，终止模型流: {}", e.getMessage());
-                                    cleanup.run();
-                                    safeComplete(emitter);
+                                if (!safeSendEvent(emitter, "delta", Map.of("text", content), terminated, cleanup)) {
+                                    log.debug("客户端已断开 RAG SSE 连接，终止模型流");
                                 }
                             },
                             err -> {
                                 if (terminated.compareAndSet(false, true)) {
                                     try {
-                                        emitter.completeWithError(err);
+                                        emitter.send(SseEmitter.event()
+                                                .name("error")
+                                                .data(objectMapper.writeValueAsString(Map.of(
+                                                        "code", "RAG_STREAM_ERROR",
+                                                        "message", err.getMessage() != null ? err.getMessage() : "流式问答异常"))));
                                     } catch (Exception ignored) {
                                         // emitter already completed
                                     }
+                                    safeComplete(emitter);
                                 }
                                 cleanup.run();
                             },
@@ -390,6 +397,7 @@ public class RagController {
     @GetMapping("/conversations/{conversationId}/messages")
     public ResponseEntity<?> getConversationMessages(
             @PathVariable String conversationId,
+            @RequestParam(value = "assistantType", required = false) String assistantType,
             @AuthenticationPrincipal Principal principal) {
         User currentUser = userService.getCurrentUserFromPrincipal(principal);
         if (currentUser == null) {
@@ -401,7 +409,7 @@ public class RagController {
         if (convService == null) {
             return ResponseEntity.ok(List.of());
         }
-        return ResponseEntity.ok(convService.getConversationMessages(currentUser.getId(), conversationId));
+        return ResponseEntity.ok(convService.getConversationMessages(currentUser.getId(), conversationId, assistantType));
     }
 
     /**
@@ -410,6 +418,7 @@ public class RagController {
     @DeleteMapping("/conversations/{conversationId}")
     public ResponseEntity<?> deleteConversation(
             @PathVariable String conversationId,
+            @RequestParam(value = "assistantType", required = false) String assistantType,
             @AuthenticationPrincipal Principal principal) {
         User currentUser = userService.getCurrentUserFromPrincipal(principal);
         if (currentUser == null) {
@@ -421,7 +430,7 @@ public class RagController {
         if (convService == null) {
             return ResponseEntity.ok(Map.of("deleted", false));
         }
-        boolean deleted = convService.deleteConversation(currentUser.getId(), conversationId);
+        boolean deleted = convService.deleteConversation(currentUser.getId(), conversationId, assistantType);
         return ResponseEntity.ok(Map.of("deleted", deleted));
     }
 
@@ -532,8 +541,19 @@ public class RagController {
         Integer messageIndex = body.get("messageIndex") instanceof Number n ? n.intValue() : null;
         String rating = body.get("rating") != null ? String.valueOf(body.get("rating")) : "";
         String comment = body.get("comment") != null ? String.valueOf(body.get("comment")) : null;
+        String queryText = body.get("query") != null ? String.valueOf(body.get("query")) : null;
+        String answerExcerpt = body.get("answer") != null ? String.valueOf(body.get("answer")) : null;
+        String citationsJson = null;
+        if (body.get("citations") != null) {
+            try {
+                citationsJson = objectMapper.writeValueAsString(body.get("citations"));
+            } catch (Exception ignored) {
+                // optional snapshot
+            }
+        }
         try {
-            obs.recordFeedback(currentUser.getId(), conversationId, messageIndex, rating, comment);
+            obs.recordFeedback(currentUser.getId(), conversationId, messageIndex, rating, comment,
+                    queryText, answerExcerpt, citationsJson);
             return ResponseEntity.ok(Map.of("recorded", true, "rating", rating));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest().body(Map.of("message", e.getMessage()));
@@ -645,7 +665,7 @@ public class RagController {
                 includeGenerationEval = b;
             }
             if (body.get("generationSampleLimit") instanceof Number n) {
-                generationSampleLimit = Math.max(1, Math.min(44, n.intValue()));
+                generationSampleLimit = Math.max(1, Math.min(100, n.intValue()));
             }
             if (body.get("modes") instanceof List<?> rawModes) {
                 modes = rawModes.stream().map(String::valueOf).toList();

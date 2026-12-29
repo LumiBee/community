@@ -47,9 +47,9 @@ public class JavaApp {
 
     public JavaApp(
             ChatClient.Builder builder,
-            @Value("classpath:/prompts/java-guider.st") Resource javaPromptResource) {
+            @Value("classpath:/prompts/iot-firmware-advisor.st") Resource advisorPromptResource) {
 
-        this.javaPromptTemplate = new PromptTemplate(javaPromptResource);
+        this.javaPromptTemplate = new PromptTemplate(advisorPromptResource);
 
         this.messageWindowChatMemory = MessageWindowChatMemory.builder()
                 .maxMessages(40)
@@ -122,17 +122,31 @@ public class JavaApp {
 
     public SseEmitter doChatStream(String message, String conversationId, Long userId) {
         SseEmitter emitter = new SseEmitter(300000L);
+        com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
         Disposable subscription = doChatWithStream(message, conversationId, userId)
                 .subscribe(
                         content -> {
                             try {
-                                emitter.send(content);
+                                emitter.send(SseEmitter.event()
+                                        .name("delta")
+                                        .data(mapper.writeValueAsString(Map.of("text", content))));
                             } catch (Exception e) {
                                 emitter.completeWithError(e);
                             }
                         },
-                        emitter::completeWithError,
+                        err -> {
+                            try {
+                                emitter.send(SseEmitter.event()
+                                        .name("error")
+                                        .data(mapper.writeValueAsString(Map.of(
+                                                "code", "ADVISOR_STREAM_ERROR",
+                                                "message", err.getMessage() != null ? err.getMessage() : "流式回复异常"))));
+                            } catch (Exception ignored) {
+                                // emitter closed
+                            }
+                            emitter.complete();
+                        },
                         emitter::complete);
 
         emitter.onCompletion(subscription::dispose);

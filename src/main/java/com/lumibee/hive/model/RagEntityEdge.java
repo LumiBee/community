@@ -24,6 +24,8 @@ public class RagEntityEdge {
 
     private String sourceFilename;
 
+    private String docType;
+
     private String parentKey;
 
     private Double weight;

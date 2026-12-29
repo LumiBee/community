@@ -120,6 +120,11 @@ class ArticleServiceImplTest {
         req.setExcerpt("摘要");
 
         when(articleMapper.selectOne(any())).thenReturn(null);
+        when(articleMapper.insert(any(Article.class))).thenAnswer(inv -> {
+            Article a = inv.getArgument(0);
+            a.setArticleId(88);
+            return 1;
+        });
         when(articlePublishHelper.createUniqueSlug("RAG 实战")).thenReturn("rag-shi-zhan");
 
         ArticleDetailsDTO expected = new ArticleDetailsDTO();

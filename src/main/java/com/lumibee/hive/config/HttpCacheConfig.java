@@ -32,35 +32,26 @@ public class HttpCacheConfig implements WebMvcConfigurer {
 
         @Override
         public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-            String requestURI = request.getRequestURI();
-            
-            // 设置缓存控制头
-            if (isStaticResource(requestURI)) {
-                // 静态资源 - 长期缓存
-                response.setHeader(HttpHeaders.CACHE_CONTROL, 
-                    CacheControl.maxAge(Duration.ofDays(365))
-                        .cachePublic()
-                        .immutable()
-                        .getHeaderValue());
-                
-                // 设置ETag支持
-                response.setHeader(HttpHeaders.ETAG, "\"" + System.currentTimeMillis() + "\"");
-                
-                // 设置过期时间
-                response.setDateHeader(HttpHeaders.EXPIRES, 
-                    System.currentTimeMillis() + Duration.ofDays(365).toMillis());
-                
-                // 设置Vary头
+            // 使用剥离 context-path 后的 servletPath 判断，避免 /api/uploads/** 被误判为动态 API
+            String servletPath = request.getServletPath();
+            String path = (servletPath != null && !servletPath.isEmpty()) ? servletPath : request.getRequestURI();
+
+            if (isStaticResource(path)) {
+                response.setHeader(HttpHeaders.CACHE_CONTROL,
+                        CacheControl.maxAge(Duration.ofDays(365))
+                                .cachePublic()
+                                .immutable()
+                                .getHeaderValue());
+                response.setDateHeader(HttpHeaders.EXPIRES,
+                        System.currentTimeMillis() + Duration.ofDays(365).toMillis());
                 response.setHeader(HttpHeaders.VARY, "Accept-Encoding");
-                
-            } else if (isApiEndpoint(requestURI)) {
-                // API端点 - 短期缓存或禁用缓存
-                response.setHeader(HttpHeaders.CACHE_CONTROL, 
-                    CacheControl.noCache()
-                        .mustRevalidate()
-                        .getHeaderValue());
+            } else {
+                response.setHeader(HttpHeaders.CACHE_CONTROL,
+                        CacheControl.noCache()
+                                .mustRevalidate()
+                                .getHeaderValue());
             }
-            
+
             return true;
         }
 

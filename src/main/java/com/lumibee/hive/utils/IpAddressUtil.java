@@ -1,12 +1,18 @@
 package com.lumibee.hive.utils;
 
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.util.StringUtils;
 import lombok.extern.log4j.Log4j2;
+import org.springframework.util.StringUtils;
+
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.List;
+import java.util.regex.Pattern;
 
 /**
- * IP地址工具类
- * 用于获取客户端真实IP地址，支持代理和负载均衡场景
+ * 客户端 IP 解析工具。仅当直连来源命中可信代理网段时才解析 X-Forwarded-For。
  */
 @Log4j2
 public class IpAddressUtil {
@@ -14,103 +20,131 @@ public class IpAddressUtil {
     private static final String UNKNOWN = "unknown";
     private static final String LOCALHOST_IPV4 = "127.0.0.1";
     private static final String LOCALHOST_IPV6 = "0:0:0:0:0:0:0:1";
+    private static final Pattern IPV4_PATTERN = Pattern.compile(
+            "^(25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d{2}|[1-9]?\\d)){3}$");
+    private static final Pattern IPV6_CHARS = Pattern.compile("^[0-9a-fA-F:]+$");
 
-    /**
-     * 获取客户端真实IP地址
-     * 支持通过代理、负载均衡器访问的场景
-     *
-     * @param request HTTP请求对象
-     * @return 客户端IP地址，如果无法获取则返回 "unknown"
-     */
+    private static final List<String> TRUSTED_PROXY_CIDRS = List.of(
+            "127.0.0.1/32",
+            "::1/128",
+            "10.0.0.0/8",
+            "172.16.0.0/12",
+            "192.168.0.0/16"
+    );
+
     public static String getClientIpAddress(HttpServletRequest request) {
         if (request == null) {
-            log.warn("HttpServletRequest is null, cannot get IP address");
             return UNKNOWN;
         }
 
-        String ip = null;
+        String remoteAddr = normalizeIp(request.getRemoteAddr());
+        if (!StringUtils.hasText(remoteAddr)) {
+            return UNKNOWN;
+        }
 
-        // 1. 尝试从 X-Forwarded-For 获取（标准代理头）
-        ip = request.getHeader("X-Forwarded-For");
-        if (isValidIp(ip)) {
-            // X-Forwarded-For 可能包含多个IP，格式: client, proxy1, proxy2
-            // 取第一个IP（客户端真实IP）
-            if (ip.contains(",")) {
-                ip = ip.split(",")[0].trim();
+        if (isTrustedProxy(remoteAddr)) {
+            String xff = request.getHeader("X-Forwarded-For");
+            if (StringUtils.hasText(xff)) {
+                String[] parts = xff.split(",");
+                // 从右向左跳过可信代理，取最右侧首个合法非代理客户端 IP，避免伪造最左侧头值
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = normalizeIp(parts[i]);
+                    if (isValidIpFormat(candidate) && !isTrustedProxy(candidate)) {
+                        return candidate;
+                    }
+                }
             }
-            return ip;
+            String xRealIp = normalizeIp(request.getHeader("X-Real-IP"));
+            if (isValidIpFormat(xRealIp)) {
+                return xRealIp;
+            }
         }
 
-        // 2. 尝试从 X-Real-IP 获取（Nginx常用）
-        ip = request.getHeader("X-Real-IP");
-        if (isValidIp(ip)) {
-            return ip;
+        return remoteAddr;
+    }
+
+    private static String normalizeIp(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
         }
-
-        // 3. 尝试从 Proxy-Client-IP 获取（Apache常用）
-        ip = request.getHeader("Proxy-Client-IP");
-        if (isValidIp(ip)) {
-            return ip;
-        }
-
-        // 4. 尝试从 WL-Proxy-Client-IP 获取（WebLogic常用）
-        ip = request.getHeader("WL-Proxy-Client-IP");
-        if (isValidIp(ip)) {
-            return ip;
-        }
-
-        // 5. 尝试从 HTTP_CLIENT_IP 获取
-        ip = request.getHeader("HTTP_CLIENT_IP");
-        if (isValidIp(ip)) {
-            return ip;
-        }
-
-        // 6. 尝试从 HTTP_X_FORWARDED_FOR 获取
-        ip = request.getHeader("HTTP_X_FORWARDED_FOR");
-        if (isValidIp(ip)) {
-            return ip;
-        }
-
-        // 7. 最后从 RemoteAddr 获取（直连场景）
-        ip = request.getRemoteAddr();
-
-        // 处理 IPv6 本地地址
+        String ip = raw.trim();
         if (LOCALHOST_IPV6.equals(ip)) {
-            ip = LOCALHOST_IPV4;
+            return LOCALHOST_IPV4;
         }
-
-        return ip != null ? ip : UNKNOWN;
+        return ip;
     }
 
-    /**
-     * 检查IP地址是否有效
-     *
-     * @param ip IP地址字符串
-     * @return true=有效，false=无效
-     */
-    private static boolean isValidIp(String ip) {
-        return StringUtils.hasText(ip) && !UNKNOWN.equalsIgnoreCase(ip);
+    private static boolean isValidIpFormat(String ip) {
+        if (!StringUtils.hasText(ip) || UNKNOWN.equalsIgnoreCase(ip) || ip.length() > 45) {
+            return false;
+        }
+        if (IPV4_PATTERN.matcher(ip).matches()) {
+            return true;
+        }
+        if (ip.contains(":") && IPV6_CHARS.matcher(ip).matches()) {
+            try {
+                InetAddress.getByName(ip);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
-    /**
-     * 对IP地址进行哈希处理（用于缩短长度）
-     * 适用于IPv6地址或需要匿名化的场景
-     *
-     * @param ip IP地址
-     * @return 哈希后的字符串（16位）
-     */
+    private static boolean isTrustedProxy(String ip) {
+        if (!isValidIpFormat(ip)) {
+            return false;
+        }
+        try {
+            byte[] addrBytes = InetAddress.getByName(ip).getAddress();
+            for (String cidr : TRUSTED_PROXY_CIDRS) {
+                if (matchesCidr(addrBytes, cidr)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean matchesCidr(byte[] addrBytes, String cidr) {
+        try {
+            String[] split = cidr.split("/");
+            byte[] netBytes = InetAddress.getByName(split[0]).getAddress();
+            int prefixLen = Integer.parseInt(split[1]);
+            if (addrBytes.length != netBytes.length) {
+                return false;
+            }
+            int fullBytes = prefixLen / 8;
+            int remainingBits = prefixLen % 8;
+            for (int i = 0; i < fullBytes; i++) {
+                if (addrBytes[i] != netBytes[i]) {
+                    return false;
+                }
+            }
+            if (remainingBits > 0) {
+                int mask = (0xFF << (8 - remainingBits)) & 0xFF;
+                return (addrBytes[fullBytes] & mask) == (netBytes[fullBytes] & mask);
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public static String hashIpAddress(String ip) {
-        if (!isValidIp(ip)) {
+        if (!StringUtils.hasText(ip) || UNKNOWN.equalsIgnoreCase(ip)) {
             return UNKNOWN;
         }
-
         try {
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
-            byte[] hash = md.digest(ip.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return java.util.Base64.getEncoder().encodeToString(hash).substring(0, 16);
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(ip.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash).substring(0, 16);
         } catch (Exception e) {
-            log.error("Failed to hash IP address: {}", ip, e);
-            return ip; // 降级处理，返回原始IP
+            log.error("Failed to hash IP address", e);
+            return UNKNOWN;
         }
     }
 }

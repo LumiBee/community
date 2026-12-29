@@ -31,6 +31,7 @@ import com.lumibee.hive.service.PortfolioService;
 import com.lumibee.hive.service.RedisClearCacheService;
 import com.lumibee.hive.service.RedisCounterService;
 import com.lumibee.hive.service.RedisPopularArticleService;
+import com.lumibee.hive.service.SyncOutboxService;
 import com.lumibee.hive.service.TagService;
 import com.lumibee.hive.service.UserService;
 import com.lumibee.hive.service.support.ArticleDtoAssembler;
@@ -38,9 +39,11 @@ import com.lumibee.hive.service.support.ArticlePublishHelper;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.support.NoOpCacheManager;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -96,8 +99,15 @@ public class ArticleServiceImpl implements ArticleService {
     private ArticleDtoAssembler articleDtoAssembler;
     @Autowired
     private ArticlePublishHelper articlePublishHelper;
+    @Autowired(required = false)
+    private SyncOutboxService syncOutboxService;
 
-    // 仅在启用 L1+L2 二级缓存时用于消除只读详情热路径上的重复 Redis 计数与访客去重 RTT
+    @Value("${hive.cache.local-counter-snapshot.enabled:false}")
+    private boolean localCounterSnapshotEnabled = false;
+
+    @Value("${hive.article.sync-es-on-read:false}")
+    private boolean syncEsOnRead;
+
     private final com.github.benmanes.caffeine.cache.Cache<String, Boolean> recentViewerDedup = Caffeine.newBuilder()
             .maximumSize(4096)
             .expireAfterWrite(Duration.ofSeconds(60))
@@ -111,8 +121,12 @@ public class ArticleServiceImpl implements ArticleService {
             .expireAfterWrite(Duration.ofSeconds(5))
             .build();
 
+    private boolean isNoCacheMode() {
+        return cacheManager instanceof NoOpCacheManager;
+    }
+
     private boolean isTwoLevelCacheEnabled() {
-        return cacheManager instanceof TwoLevelCacheManager;
+        return localCounterSnapshotEnabled;
     }
 
     @Override
@@ -321,6 +335,10 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     private int getCachedViewCount(Integer articleId) {
+        if (isNoCacheMode()) {
+            Article a = articleMapper.selectById(articleId);
+            return a != null && a.getViewCount() != null ? a.getViewCount() : 0;
+        }
         if (isTwoLevelCacheEnabled()) {
             Integer snap = localViewCountSnapshot.getIfPresent(articleId);
             if (snap != null) {
@@ -335,6 +353,11 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     private int incrementAndGetViewCount(Integer articleId, Long userId, String ipAddress) {
+        if (isNoCacheMode()) {
+            articleMapper.incrementViewCount(articleId);
+            Article a = articleMapper.selectById(articleId);
+            return a != null && a.getViewCount() != null ? a.getViewCount() : 0;
+        }
         if (isTwoLevelCacheEnabled()) {
             String viewerKey = articleId + ":" + (userId != null ? "u:" + userId : "ip:" + (ipAddress != null ? ipAddress : "unknown"));
             if (recentViewerDedup.getIfPresent(viewerKey) != null) {
@@ -411,7 +434,9 @@ public class ArticleServiceImpl implements ArticleService {
                         .collect(Collectors.toList()));
             }
 
-            syncElasticsearchIndexIfMissing(article, user);
+            if (syncEsOnRead && article.getStatus() == Article.ArticleStatus.published) {
+                syncElasticsearchIndexIfMissing(article, user);
+            }
 
             articleDetailsDTO.setFavoriteCount(getFavoriteCount(article.getArticleId()));
             articleDetailsDTO.setLiked(false);
@@ -425,6 +450,9 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     private void syncElasticsearchIndexIfMissing(Article article, User user) {
+        if (article == null || article.getStatus() != Article.ArticleStatus.published) {
+            return;
+        }
         try {
             if (!articleRepository.existsById(article.getArticleId())) {
                 ArticleDocument articleDocument = new ArticleDocument();
@@ -441,6 +469,7 @@ public class ArticleServiceImpl implements ArticleService {
                         article.getGmtModified() != null ? article.getGmtModified().toString() : null);
                 articleDocument.setBackgroundUrl(article.getBackgroundUrl());
                 articleDocument.setUserId(article.getUserId());
+                articleDocument.setStatus("published");
                 articleRepository.save(articleDocument);
             }
         } catch (Exception e) {
@@ -467,6 +496,12 @@ public class ArticleServiceImpl implements ArticleService {
     @Override
     @Transactional
     public LikeResponse toggleLike(long userId, int articleId) {
+        // 先确保点赞计数已从 DB 回填至 Redis，防止重启清缓存后一次点赞把历史点赞数覆写为 1
+        if (!redisCounterService.existsArticleLikeCount(articleId)) {
+            Integer dbLikes = articleMapper.countLikes(articleId);
+            redisCounterService.setArticleLikeCount(articleId, dbLikes != null ? dbLikes : 0);
+        }
+
         boolean isCurrentlyLiked = articleLikesMapper.toggleLike(userId, articleId) == null;
         boolean newLikedStatus;
 
@@ -560,6 +595,14 @@ public class ArticleServiceImpl implements ArticleService {
             isNewArticle = true;
         }
 
+        if (requestDTO.getCoverImg() != null) {
+            article.setBackgroundUrl(requestDTO.getCoverImg());
+        }
+        if (requestDTO.getAllowComments() != null) {
+            article.setAllowComments(requestDTO.getAllowComments() ? 1 : 0);
+        }
+        article.setSyncVersion((article.getSyncVersion() != null ? article.getSyncVersion() : 0L) + 1L);
+
         if (requestDTO.getPortfolioName() != null && !requestDTO.getPortfolioName().isEmpty()) {
             Integer portfolioId = portfolioService.selectOrCreatePortfolio(requestDTO.getPortfolioName(), userId).getId();
             article.setPortfolioId(portfolioId);
@@ -577,11 +620,15 @@ public class ArticleServiceImpl implements ArticleService {
             articleMapper.updateById(article);
         }
 
+        evictDetailCache(article.getArticleId(), article.getSlug());
         try {
             articlePublishHelper.processArticlePublishOperations(article, requestDTO, userId, isNewArticle);
         } catch (Exception e) {
             log.error("文章发布后续操作处理失败: articleId={}", article.getArticleId(), e);
         }
+
+        enqueueOutboxOrFallbackEvent(userId, article.getArticleId(), article.getSyncVersion(), false,
+                article.getTitle(), article.getContent());
 
         return this.getArticleBySlug(article.getSlug());
     }
@@ -597,22 +644,32 @@ public class ArticleServiceImpl implements ArticleService {
         existingArticle.setTitle(requestDTO.getTitle());
         existingArticle.setContent(requestDTO.getContent());
         existingArticle.setExcerpt(requestDTO.getExcerpt());
+        if (requestDTO.getCoverImg() != null) {
+            existingArticle.setBackgroundUrl(requestDTO.getCoverImg());
+        }
+        if (requestDTO.getAllowComments() != null) {
+            existingArticle.setAllowComments(requestDTO.getAllowComments() ? 1 : 0);
+        }
         existingArticle.setGmtModified(LocalDateTime.now());
         existingArticle.setViewCount(null);
         existingArticle.setLikes(null);
+        long nextVersion = (existingArticle.getSyncVersion() != null ? existingArticle.getSyncVersion() : 1L) + 1L;
+        existingArticle.setSyncVersion(nextVersion);
 
         Integer oldPortfolioId = existingArticle.getPortfolioId();
         if (requestDTO.getPortfolioName() != null && !requestDTO.getPortfolioName().isEmpty()) {
             Portfolio portfolio = portfolioService.selectOrCreatePortfolio(requestDTO.getPortfolioName(), userId);
             existingArticle.setPortfolioId(portfolio.getId());
             portfolioService.updatePortfolioGmt(portfolio.getId(), userId);
-            try {
-                if (oldPortfolioId != null && !oldPortfolioId.equals(portfolio.getId())) {
-                    redisCounterService.decrementPortfolioArticle(oldPortfolioId);
+            if (!java.util.Objects.equals(oldPortfolioId, portfolio.getId())) {
+                try {
+                    if (oldPortfolioId != null) {
+                        redisCounterService.decrementPortfolioArticle(oldPortfolioId);
+                    }
+                    redisCounterService.incrementPortfolioArticle(portfolio.getId());
+                } catch (Exception e) {
+                    log.error("更新 Redis 作品集文章计数时出错: {}", e.getMessage());
                 }
-                redisCounterService.incrementPortfolioArticle(portfolio.getId());
-            } catch (Exception e) {
-                log.error("更新 Redis 作品集文章计数时出错: {}", e.getMessage());
             }
         } else {
             existingArticle.setPortfolioId(null);
@@ -627,12 +684,16 @@ public class ArticleServiceImpl implements ArticleService {
 
         existingArticle.setStatus(Article.ArticleStatus.published);
         articleMapper.updateById(existingArticle);
+        evictDetailCache(articleId, existingArticle.getSlug());
 
         try {
             articlePublishHelper.processArticlePublishOperations(existingArticle, requestDTO, userId, false);
         } catch (Exception e) {
             log.error("文章更新后续操作处理失败: articleId={}", articleId, e);
         }
+
+        enqueueOutboxOrFallbackEvent(userId, articleId, nextVersion, false,
+                existingArticle.getTitle(), existingArticle.getContent());
 
         return getArticleBySlug(existingArticle.getSlug());
     }
@@ -660,14 +721,8 @@ public class ArticleServiceImpl implements ArticleService {
         if (result == 0) {
             throw new RuntimeException("删除文章失败");
         }
-        try {
-            articleRepository.deleteById(articleId);
-        } catch (Exception e) {
-            log.warn("Elasticsearch 删除文章索引失败（ES 可能未启动），已忽略: articleId={}, error={}", articleId, e.getMessage());
-        }
-        if (eventPublisher != null) {
-            eventPublisher.publishEvent(new ArticleKnowledgeSyncListener.ArticleDeleteEvent(userId, articleId));
-        }
+        long deleteVersion = (article.getSyncVersion() != null ? article.getSyncVersion() : 1L) + 1L;
+        enqueueOutboxOrFallbackEvent(userId, articleId, deleteVersion, true, null, null);
 
         try {
             redisCounterService.decrementUserArticle(userId);
@@ -733,16 +788,25 @@ public class ArticleServiceImpl implements ArticleService {
             }
         }
 
+        boolean wasPublished = !isNewArticle && article.getStatus() == Article.ArticleStatus.published;
         article.setTitle(requestDTO.getTitle());
         article.setContent(requestDTO.getContent());
         article.setExcerpt(requestDTO.getExcerpt());
+        if (requestDTO.getCoverImg() != null) {
+            article.setBackgroundUrl(requestDTO.getCoverImg());
+        }
+        if (requestDTO.getAllowComments() != null) {
+            article.setAllowComments(requestDTO.getAllowComments() ? 1 : 0);
+        }
         article.setUserId(userId);
         article.setGmtModified(LocalDateTime.now());
         if (isNewArticle) {
             article.setGmtCreate(LocalDateTime.now());
+            article.setSlug(articlePublishHelper.createUniqueSlug(requestDTO.getTitle()));
         }
+        long nextVersion = (article.getSyncVersion() != null ? article.getSyncVersion() : 0L) + 1L;
+        article.setSyncVersion(nextVersion);
         article.setStatus(Article.ArticleStatus.draft);
-        article.setSlug(articlePublishHelper.createUniqueSlug(requestDTO.getTitle()));
 
         if (isNewArticle) {
             articleMapper.insert(article);
@@ -750,8 +814,15 @@ public class ArticleServiceImpl implements ArticleService {
             articleMapper.updateById(article);
         }
 
+        if (wasPublished) {
+            evictDetailCache(article.getArticleId(), article.getSlug());
+            redisClearCacheService.clearArticleRelatedCaches(article);
+            enqueueOutboxOrFallbackEvent(userId, article.getArticleId(), nextVersion, true, null, null);
+        }
+
         redisClearCacheService.clearUserDraftCaches(userId);
-        return getArticleBySlug(article.getSlug());
+        // 不再调用 getArticleBySlug，彻底杜绝草稿进入公开详情缓存与 ES 搜索索引
+        return articleDtoAssembler.convertToArticleDetailsDTO(article);
     }
 
     @Override
@@ -769,7 +840,45 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public ArticleDetailsDTO selectDraftById(int articleId, long userId) {
+        QueryWrapper<Article> wrapper = new QueryWrapper<>();
+        wrapper.eq("article_id", articleId)
+                .eq("user_id", userId)
+                .eq("status", Article.ArticleStatus.draft)
+                .eq("deleted", 0);
+        Article article = articleMapper.selectOne(wrapper);
+        if (article == null) {
+            return null;
+        }
+        return articleDtoAssembler.convertToArticleDetailsDTO(article);
+    }
+
+    private void enqueueOutboxOrFallbackEvent(
+            Long userId, int articleId, long entityVersion, boolean deleteEvent, String title, String content) {
+        if (syncOutboxService != null) {
+            syncOutboxService.enqueueArticleSync(userId, articleId, entityVersion, deleteEvent);
+            return;
+        }
+        if (deleteEvent) {
+            try {
+                articleRepository.deleteById(articleId);
+            } catch (Exception e) {
+                log.warn("Elasticsearch 删除文章索引失败（已降级忽略）: articleId={}, err={}", articleId, e.getMessage());
+            }
+            if (eventPublisher != null) {
+                eventPublisher.publishEvent(new ArticleKnowledgeSyncListener.ArticleDeleteEvent(userId, articleId));
+            }
+        } else if (eventPublisher != null) {
+            eventPublisher.publishEvent(new ArticleKnowledgeSyncListener.ArticleSyncEvent(userId, articleId, title, content));
+        }
+    }
+
+    @Override
     public int getFavoriteCount(int articleId) {
+        if (isNoCacheMode()) {
+            return favoriteMapper.countArticlesFavorited(articleId);
+        }
         if (isTwoLevelCacheEnabled()) {
             Integer snap = localFavoriteCountSnapshot.getIfPresent(articleId);
             if (snap != null) {
@@ -806,13 +915,15 @@ public class ArticleServiceImpl implements ArticleService {
         return articlePublishHelper.createUniqueSlug(title);
     }
 
-    private void evictDetailCache(int articleId, String slug) {
+    private void evictDetailCache(Integer articleId, String slug) {
         Cache detailCache = cacheManager != null ? cacheManager.getCache("articles::detail") : null;
         if (detailCache != null) {
             if (slug != null) {
                 detailCache.evict(slug);
             }
-            detailCache.evict(String.valueOf(articleId));
+            if (articleId != null) {
+                detailCache.evict(String.valueOf(articleId));
+            }
         }
     }
 }

@@ -8,6 +8,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
+import org.springframework.data.redis.core.script.RedisScript;
+
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -18,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -40,6 +43,10 @@ class RagRetrievalCacheServiceTest {
         ValueOperations<String, String> ops = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(ops);
         when(ops.get(anyString())).thenAnswer(inv -> store.get(inv.<String>getArgument(0)));
+        when(ops.multiGet(anyList())).thenAnswer(inv -> {
+            List<String> keys = inv.getArgument(0);
+            return keys.stream().map(store::get).toList();
+        });
         doAnswer(inv -> {
             store.put(inv.getArgument(0), inv.getArgument(1));
             return null;
@@ -50,6 +57,29 @@ class RagRetrievalCacheServiceTest {
             store.put(key, String.valueOf(next));
             return next;
         });
+        doAnswer(inv -> {
+            Object[] all = inv.getArguments();
+            List<String> keys = (List<String>) all[1];
+            Object[] varargs = (all.length == 3 && all[2] instanceof Object[] arr)
+                    ? arr
+                    : java.util.Arrays.copyOfRange(all, 2, all.length);
+            String expectedUserVer = String.valueOf(varargs[0]);
+            String expectedCommVer = String.valueOf(varargs[1]);
+            String payload = String.valueOf(varargs[2]);
+            String checkComm = String.valueOf(varargs[4]);
+            String curUser = store.getOrDefault(keys.get(0), "0");
+            if (!curUser.equals(expectedUserVer)) {
+                return 0L;
+            }
+            if ("1".equals(checkComm)) {
+                String curComm = store.getOrDefault(keys.get(1), "0");
+                if (!curComm.equals(expectedCommVer)) {
+                    return 0L;
+                }
+            }
+            store.put(keys.get(2), payload);
+            return 1L;
+        }).when(redis).execute(any(RedisScript.class), anyList(), any(Object[].class));
 
         RagRetrievalCacheService cache = new RagRetrievalCacheService(providerOf(redis), new ObjectMapper());
         HybridRagRetriever.RetrievalResult result = HybridRagRetriever.RetrievalResult.builder()
@@ -74,8 +104,12 @@ class RagRetrievalCacheServiceTest {
         assertEquals(1, hit.getDocuments().size());
         assertEquals("哨兵模式实现主从自动切换", hit.getDocuments().get(0).getText());
 
-        // 知识库文档变更导致版本递增后，无需删除旧 Key 即可瞬时失效
+        // 版本递增后，旧快照尝试回填必须被 Lua 原子拒绝
+        RagRetrievalCacheService.CacheVersionSnapshot staleSnapshot =
+                new RagRetrievalCacheService.CacheVersionSnapshot("0", "0");
         cache.invalidateUserCache(1L);
+        assertNull(cache.get(1L, null, "advanced", "Redis 哨兵模式", 5, System.nanoTime()));
+        cache.putIfVersionMatches(1L, null, "advanced", "Redis 哨兵模式", 5, false, staleSnapshot, result);
         assertNull(cache.get(1L, null, "advanced", "Redis 哨兵模式", 5, System.nanoTime()));
     }
 }

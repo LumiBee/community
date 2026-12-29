@@ -1,44 +1,46 @@
 package com.lumibee.hive.config;
 
-import java.util.Arrays;
-import java.util.Set;
-
+import com.lumibee.hive.filter.JwtAuthenticationFilter;
+import com.lumibee.hive.security.oauth.HttpCookieOAuth2AuthorizationRequestRepository;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
-import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
-import com.lumibee.hive.filter.JwtAuthenticationFilter;
-import com.lumibee.hive.security.oauth.HttpCookieOAuth2AuthorizationRequestRepository;
-
-import jakarta.servlet.DispatcherType;
-import jakarta.servlet.http.HttpServletResponse;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 @Log4j2
 public class SecurityConfig {
 
-    private static final Set<String> ALLOWED_ORIGINS = Set.of(
-            "https://www.hivelumi.com",
-            "https://hivelumi.com",
-            "https://api.hivelumi.com",
-            "http://localhost:3000",
-            "http://localhost:8090");
+    @Value("${app.cors.allowed-origins:https://www.hivelumi.com,https://hivelumi.com,https://api.hivelumi.com,http://localhost:3000,http://localhost:8090}")
+    private String allowedOriginsRaw;
+
+    @Value("${app.frontend.base-url:http://localhost:3000}")
+    private String frontendBaseUrl;
 
     @Autowired
     private JwtAuthenticationFilter jwtAuthenticationFilter;
@@ -51,6 +53,13 @@ public class SecurityConfig {
 
     @Autowired
     private HttpCookieOAuth2AuthorizationRequestRepository cookieOAuth2AuthorizationRequestRepository;
+
+    private List<String> getAllowedOrigins() {
+        return Arrays.stream(allowedOriginsRaw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toList());
+    }
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -65,20 +74,14 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOriginPatterns(Arrays.asList(
-                "https://www.hivelumi.com",
-                "https://hivelumi.com",
-                "https://api.hivelumi.com",
-                "http://localhost:3000",
-                "http://localhost:8090"));
+        configuration.setAllowedOriginPatterns(getAllowedOrigins());
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH"));
         configuration.setAllowedHeaders(Arrays.asList(
                 "Authorization", "Content-Type", "X-Requested-With",
                 "Accept", "Origin", "Access-Control-Request-Method",
-                "Access-Control-Request-Headers", "X-CSRF-TOKEN", "Cache-Control"));
+                "Access-Control-Request-Headers", "X-CSRF-TOKEN", "Cache-Control", "X-Api-Envelope"));
         configuration.setExposedHeaders(Arrays.asList(
-                "Authorization", "Content-Type", "X-Total-Count",
-                "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials"));
+                "Authorization", "Content-Type", "X-Total-Count", "X-Api-Envelope"));
         configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
 
@@ -89,83 +92,71 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-
         http
-                .authorizeHttpRequests(authz -> {
-                    log.info("配置授权规则...");
-                    authz
-                            // 0. 允许异步派发（SseEmitter）
-                            .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
+                .authorizeHttpRequests(authz -> authz
+                        .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
+                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
 
-                            // 1. CORS 预检请求
-                            .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        // 静态资源与基础健康检查
+                        .requestMatchers("/", "/css/**", "/js/**", "/img/**", "/favicon.ico").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/sitemap.xml").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
 
-                            // 2. 静态资源与基础健康检查
-                            .requestMatchers("/", "/css/**", "/js/**", "/img/**", "/favicon.ico").permitAll()
-                            .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+                        // 高敏感管理端、评测与草稿路由
+                        .requestMatchers("/monitoring/**", "/api/monitoring/**", "/actuator/**", "/druid/**").hasRole("ADMIN")
+                        .requestMatchers("/ai/rag/evaluate", "/ai/rag/evaluate/**", "/ai/rag/metrics").hasRole("ADMIN")
+                        .requestMatchers("/article/drafts", "/article/drafts/**", "/articles/drafts", "/articles/drafts/**").authenticated()
+                        .requestMatchers("/publish", "/user/profile", "/update-cover").authenticated()
 
-                            // 3. 高敏感管理端与草稿路由（必须在通配 GET 放行之前声明）
-                            .requestMatchers("/monitoring/**", "/api/monitoring/**", "/actuator/**").hasRole("ADMIN")
-                            .requestMatchers("/article/drafts", "/article/drafts/**", "/articles/drafts", "/articles/drafts/**").authenticated()
+                        // 认证与错误路由
+                        .requestMatchers("/login", "/login/oauth2", "/login/oauth2/**", "/oauth2/**", "/signup", "/error").permitAll()
 
-                            // 4. 前端公开页面路由与认证接口
-                            .requestMatchers("/login", "/login/oauth2", "/login/oauth2/**", "/oauth2/**", "/signup", "/auth/refresh", "/error").permitAll()
-                            .requestMatchers("/home", "/articles", "/articles/**",
-                                    "/portfolios", "/portfolios/**", "/profile/**", "/about",
-                                    "/tags", "/tags/**").permitAll()
+                        // 显式只读公开 API（限定 GET，避免遮蔽写接口）
+                        .requestMatchers(HttpMethod.GET, "/home").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/search", "/search/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/tags", "/tags/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/articles", "/articles/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/article/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/portfolios", "/portfolios/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/portfolio/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/profile/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/comments/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
 
-                            // 5. 公开只读 API
-                            .requestMatchers(HttpMethod.GET, "/home").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/search", "/search/**").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/tags/**").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/articles/**").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/article/**").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/portfolios").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/portfolio/**").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/profile/**").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/user/current").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/comments/**").permitAll()
-                            .requestMatchers(HttpMethod.GET, "/uploads/**").permitAll()
+                        // Swagger 文档
+                        .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/api-docs/**", "/v3/api-docs/**").permitAll()
 
-                            // 6. Swagger 文档
-                            .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/api-docs/**", "/v3/api-docs/**").permitAll()
-
-                            // 7. 需要认证的业务写操作
-                            .requestMatchers("/article/publish", "/article/save-draft").authenticated()
-                            .requestMatchers(HttpMethod.PUT, "/article/*/edit").authenticated()
-                            .requestMatchers(HttpMethod.DELETE, "/article/delete/*").authenticated()
-                            .requestMatchers(HttpMethod.POST, "/article/*/like").authenticated()
-                            .requestMatchers(HttpMethod.POST, "/portfolio/**").authenticated()
-                            .requestMatchers(HttpMethod.PUT, "/portfolio/**").authenticated()
-                            .requestMatchers(HttpMethod.DELETE, "/portfolio/**").authenticated()
-                            .requestMatchers(HttpMethod.PUT, "/profile/**").authenticated()
-                            .requestMatchers(HttpMethod.POST, "/profile/**").authenticated()
-                            .requestMatchers("/favorites/**").authenticated()
-                            .requestMatchers(HttpMethod.DELETE, "/comments/*").authenticated()
-                            .requestMatchers(HttpMethod.POST, "/comments/**").authenticated()
-                            .requestMatchers(HttpMethod.PUT, "/comments/**").authenticated()
-                            .requestMatchers("/ai/**").authenticated()
-                            .requestMatchers("/messages/**").authenticated()
-
-                            // 8. 其他请求默认需要认证
-                            .anyRequest().authenticated();
-                })
+                        // 业务写接口与受保护模块
+                        .requestMatchers("/article/publish", "/article/save-draft").authenticated()
+                        .requestMatchers(HttpMethod.PUT, "/article/*/edit").authenticated()
+                        .requestMatchers(HttpMethod.DELETE, "/article/delete/*").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/article/*/like").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/portfolio/**").authenticated()
+                        .requestMatchers(HttpMethod.PUT, "/portfolio/**").authenticated()
+                        .requestMatchers(HttpMethod.DELETE, "/portfolio/**").authenticated()
+                        .requestMatchers(HttpMethod.PUT, "/profile/**").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/profile/**").authenticated()
+                        .requestMatchers("/favorites/**").authenticated()
+                        .requestMatchers(HttpMethod.DELETE, "/comments/*").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/comments/**").authenticated()
+                        .requestMatchers(HttpMethod.PUT, "/comments/**").authenticated()
+                        .requestMatchers("/ai/**").authenticated()
+                        .requestMatchers("/iot/**").authenticated()
+                        .requestMatchers("/messages/**").authenticated()
+                        .anyRequest().authenticated()
+                )
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(customAuthenticationEntryPoint()))
-                .oauth2Login(oauth2 -> {
-                    log.info("配置OAuth2登录(无状态签名Cookie)...");
-                    oauth2
-                            .authorizationEndpoint(config -> config.authorizationRequestRepository(
-                                    cookieOAuth2AuthorizationRequestRepository))
-                            .successHandler(oAuth2AuthenticationSuccessHandler)
-                            .failureHandler(oAuth2AuthenticationFailureHandler);
-                })
+                .oauth2Login(oauth2 -> oauth2
+                        .authorizationEndpoint(config -> config.authorizationRequestRepository(
+                                cookieOAuth2AuthorizationRequestRepository))
+                        .successHandler(oAuth2AuthenticationSuccessHandler)
+                        .failureHandler(oAuth2AuthenticationFailureHandler))
                 .logout(logout -> logout.permitAll())
                 .csrf(csrf -> csrf.disable());
 
-        log.info("=== SecurityFilterChain 配置完成 ===");
         return http.build();
     }
 
@@ -178,24 +169,23 @@ public class SecurityConfig {
 
             if (requestURI.startsWith("/api/")) {
                 String origin = request.getHeader("Origin");
-                if (origin != null && ALLOWED_ORIGINS.contains(origin)) {
+                Set<String> allowed = Set.copyOf(getAllowedOrigins());
+                if (origin != null && allowed.contains(origin)) {
                     response.setHeader("Access-Control-Allow-Origin", origin);
                     response.setHeader("Access-Control-Allow-Credentials", "true");
                     response.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
                     response.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Origin");
                 }
-
                 response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                 response.setContentType("application/json;charset=UTF-8");
-                response.getWriter().write("{\"error\":\"Unauthorized\",\"message\":\"请先登录\"}");
+                response.getWriter().write("{\"error\":\"Unauthorized\",\"message\":\"请先登录\",\"success\":false}");
                 return;
             }
 
-            String host = request.getServerName();
-            String redirectUrl = ("localhost".equals(host) || "127.0.0.1".equals(host))
-                    ? "http://localhost:3000/login"
-                    : "https://www.hivelumi.com/login";
-            response.sendRedirect(redirectUrl);
+            String base = frontendBaseUrl.endsWith("/")
+                    ? frontendBaseUrl.substring(0, frontendBaseUrl.length() - 1)
+                    : frontendBaseUrl;
+            response.sendRedirect(base + "/login");
         };
     }
 }

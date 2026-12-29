@@ -31,6 +31,8 @@ public class QueryRouter {
             "(总结|概括|梳理|提炼|综述|大纲|目录|脉络|核心内容|核心观点|主要内容|主要讲了什么|讲了什么|整体介绍|全篇|全文)");
     private static final Pattern DOC_SCOPE_HINT_PATTERN = Pattern.compile(
             "(这篇|这份|该文档|该文章|本文|文档|文章)");
+    private static final Pattern SPECIFIC_DETAIL_ASK_PATTERN = Pattern.compile(
+            "(报错|错误码|异常|参数|配置项|地址|偏移|CRC|寄存器|位域|超时|为什么|原因|怎么修|如何排查)");
     private static final Pattern CODE_OR_IDENTIFIER_PATTERN = Pattern.compile(
             "(@[A-Za-z_][A-Za-z0-9_]*|[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]+)+|[a-z]+_[a-z0-9_]+|`[^`]+`|[A-Za-z0-9-]+\\.[A-Za-z0-9.-]+)");
     private static final Pattern COMPLEX_REASONING_HINT_PATTERN = Pattern.compile(
@@ -54,7 +56,8 @@ public class QueryRouter {
         boolean singleDocScoped = fileName != null && !fileName.isBlank();
 
         if (GLOBAL_SUMMARY_PATTERN.matcher(trimmed).find()
-                && (singleDocScoped || DOC_SCOPE_HINT_PATTERN.matcher(trimmed).find())) {
+                && (singleDocScoped || DOC_SCOPE_HINT_PATTERN.matcher(trimmed).find())
+                && !SPECIFIC_DETAIL_ASK_PATTERN.matcher(trimmed).find()) {
             return RouteType.GLOBAL_SUMMARY;
         }
 
@@ -151,10 +154,13 @@ public class QueryRouter {
             int idx = question.indexOf(marker);
             if (idx >= 0) {
                 String tail = question.substring(idx).replaceAll("[？?。！!]+$", "").trim();
-                if (tail.length() > 20) {
-                    tail = tail.substring(0, 20);
+                int stop = tail.indexOf('，');
+                if (stop < 0) stop = tail.indexOf(',');
+                if (stop < 0) stop = tail.indexOf('；');
+                if (stop > 4) {
+                    tail = tail.substring(0, stop).trim();
                 }
-                return tail;
+                return tail.length() > 48 ? tail.substring(0, 48).trim() : tail;
             }
         }
         return "";

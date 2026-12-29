@@ -9,17 +9,17 @@ import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
-import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 @Data
@@ -35,13 +35,41 @@ public abstract class BaseAgent {
     private String name;
     private String systemPrompt;
     private String nextStepPrompt;
-    private AgentState state = AgentState.IDLE;
+    private final AtomicReference<AgentState> stateRef = new AtomicReference<>(AgentState.IDLE);
     private int maxSteps = 8;
-    private int currentStep = 0;
+    private volatile int currentStep = 0;
     private ChatClient chatClient;
     private List<Message> messageList = new ArrayList<>();
+    private final List<String> recentActionSignatures = new ArrayList<>();
     private int duplicateThreshold = 2;
+    private boolean stuckWarningPending = false;
     private Consumer<String> turnCompletedCallback;
+
+    public AgentState getState() {
+        return stateRef.get();
+    }
+
+    public void setState(AgentState state) {
+        this.stateRef.set(state != null ? state : AgentState.IDLE);
+    }
+
+    protected void recordActionSignature(String signature) {
+        if (signature != null && !signature.isBlank()) {
+            recentActionSignatures.add(signature);
+        }
+    }
+
+    protected boolean consumeStuckWarningPending() {
+        if (stuckWarningPending) {
+            stuckWarningPending = false;
+            return true;
+        }
+        return false;
+    }
+
+    protected void onCancelRequested() {
+        // 子类可覆盖以中断正在运行的工具或上游流
+    }
 
     public void loadHistory(List<RagConversationService.ChatTurn> turns) {
         if (turns == null || turns.isEmpty()) {
@@ -74,51 +102,51 @@ public abstract class BaseAgent {
     public SseEmitter runStream(String userPrompt, Long userId) {
         SseEmitter emitter = new SseEmitter(5 * 60 * 1000L);
         AtomicBoolean cancelled = new AtomicBoolean(false);
+        AtomicReference<Future<?>> workerRef = new AtomicReference<>();
 
         Runnable cancelCallback = () -> {
-            cancelled.set(true);
-            if (this.state == AgentState.RUNNING) {
-                this.state = AgentState.FINISHED;
+            if (cancelled.compareAndSet(false, true)) {
+                onCancelRequested();
+                Future<?> f = workerRef.get();
+                if (f != null) {
+                    f.cancel(true);
+                }
             }
         };
 
+        // 仅在工作线程 finally 中独占执行 cleanup()，杜绝容器线程并发清空 messageList
         emitter.onTimeout(() -> {
             cancelCallback.run();
-            this.cleanup();
             log.warn("Agent SSE connection timed out.");
         });
-
-        emitter.onCompletion(() -> {
-            cancelCallback.run();
-            this.cleanup();
-            log.info("Agent SSE connection completed.");
-        });
-
-        emitter.onError(ex -> {
-            cancelCallback.run();
-            this.cleanup();
-        });
+        emitter.onCompletion(cancelCallback);
+        emitter.onError(ex -> cancelCallback.run());
 
         ClassLoader contextClassLoader = Thread.currentThread().getContextClassLoader();
-        CompletableFuture.runAsync(() -> {
+        Future<?> worker = AGENT_EXECUTOR.submit(() -> {
             ClassLoader originalClassLoader = Thread.currentThread().getContextClassLoader();
             Thread.currentThread().setContextClassLoader(contextClassLoader);
             AgentUserContext.setCurrentUserId(userId);
             try {
-                if (this.state != AgentState.IDLE) {
-                    emitEvent(emitter, "delta", Map.of("text", "错误，无法从状态运行代理：" + this.state), cancelled);
+                if (getState() != AgentState.IDLE) {
+                    emitEvent(emitter, "error",
+                            Map.of("code", "INVALID_STATE", "message", "错误，无法从状态运行代理：" + getState()),
+                            cancelled);
                     safeComplete(emitter);
                     return;
                 }
                 if (StrUtil.isBlank(userPrompt)) {
-                    emitEvent(emitter, "delta", Map.of("text", "错误，无法使用空提示运行代理"), cancelled);
+                    emitEvent(emitter, "error",
+                            Map.of("code", "EMPTY_PROMPT", "message", "错误，无法使用空提示运行代理"),
+                            cancelled);
                     safeComplete(emitter);
                     return;
                 }
 
-                this.state = AgentState.RUNNING;
+                setState(AgentState.RUNNING);
                 messageList.add(new UserMessage(userPrompt));
                 StringBuilder finalAnswerBuffer = new StringBuilder();
+                boolean stuckEscalated = false;
 
                 Consumer<AgentEvent> eventSink = event -> {
                     if (event != null && !cancelled.get()) {
@@ -133,7 +161,7 @@ public abstract class BaseAgent {
                 };
 
                 try {
-                    for (int i = 0; i < maxSteps && state == AgentState.RUNNING && !cancelled.get(); i++) {
+                    for (int i = 0; i < maxSteps && getState() == AgentState.RUNNING && !cancelled.get(); i++) {
                         int stepNumber = i + 1;
                         currentStep = stepNumber;
                         log.info("Executing step {}/{}", stepNumber, maxSteps);
@@ -143,11 +171,19 @@ public abstract class BaseAgent {
 
                         boolean streamedTextInStep = stepStream(eventSink, cancelled);
 
-                        if (state == AgentState.RUNNING && isStuck()) {
-                            handleStuckState();
+                        if (getState() == AgentState.RUNNING && isStuck()) {
+                            if (stuckEscalated) {
+                                setState(AgentState.FINISHED);
+                                eventSink.accept(new AgentEvent("delta",
+                                        Map.of("text", "\n\n检测到重复调用已停止继续循环，以上为目前收集到的分析结果。")));
+                                streamedTextInStep = true;
+                            } else {
+                                handleStuckState();
+                                stuckEscalated = true;
+                            }
                         }
 
-                        if (!streamedTextInStep && (state == AgentState.FINISHED || state == AgentState.ERROR)) {
+                        if (!streamedTextInStep && (getState() == AgentState.FINISHED || getState() == AgentState.ERROR)) {
                             String fallbackText = getFallbackFinalText();
                             if (StrUtil.isNotBlank(fallbackText)) {
                                 eventSink.accept(new AgentEvent("delta", Map.of("text", fallbackText)));
@@ -155,10 +191,18 @@ public abstract class BaseAgent {
                         }
                     }
 
-                    if (state == AgentState.RUNNING && currentStep >= maxSteps) {
-                        this.state = AgentState.FINISHED;
+                    if (getState() == AgentState.RUNNING && currentStep >= maxSteps && !cancelled.get()) {
+                        setState(AgentState.FINISHED);
+                        String fallbackText = getFallbackFinalText();
+                        String suffix = StrUtil.isNotBlank(fallbackText)
+                                ? fallbackText
+                                : "已达到最大推理步数限制，请尝试缩小问题范围后重试。";
+                        if (finalAnswerBuffer.isEmpty()) {
+                            eventSink.accept(new AgentEvent("delta", Map.of("text", suffix)));
+                        }
                     }
-                    if (!cancelled.get() && state == AgentState.FINISHED
+
+                    if (!cancelled.get() && getState() == AgentState.FINISHED
                             && turnCompletedCallback != null && !finalAnswerBuffer.isEmpty()) {
                         try {
                             turnCompletedCallback.accept(finalAnswerBuffer.toString());
@@ -168,26 +212,21 @@ public abstract class BaseAgent {
                     }
                     safeComplete(emitter);
                 } catch (Exception e) {
-                    this.state = AgentState.ERROR;
+                    setState(AgentState.ERROR);
                     log.error("智能体执行步骤时出错: {}", e.getMessage(), e);
-                    emitEvent(emitter, "delta", Map.of("text", "执行步骤时出错: " + e.getMessage()), cancelled);
+                    emitEvent(emitter, "error",
+                            Map.of("code", "AGENT_ERROR", "message", "执行步骤时出错: " + e.getMessage()),
+                            cancelled);
                     safeComplete(emitter);
                 } finally {
                     cleanup();
-                }
-
-            } catch (Exception e) {
-                try {
-                    emitter.completeWithError(e);
-                } catch (Exception ignored) {
-                    // ignore
                 }
             } finally {
                 AgentUserContext.clear();
                 Thread.currentThread().setContextClassLoader(originalClassLoader);
             }
-        }, AGENT_EXECUTOR);
-
+        });
+        workerRef.set(worker);
         return emitter;
     }
 
@@ -196,7 +235,7 @@ public abstract class BaseAgent {
     protected boolean stepStream(Consumer<AgentEvent> eventSink, AtomicBoolean cancelled) {
         String stepResult = step();
         if (StrUtil.isNotBlank(stepResult)) {
-            if (state == AgentState.FINISHED || state == AgentState.ERROR) {
+            if (getState() == AgentState.FINISHED || getState() == AgentState.ERROR) {
                 eventSink.accept(new AgentEvent("delta", Map.of("text", stepResult)));
                 return true;
             }
@@ -219,6 +258,7 @@ public abstract class BaseAgent {
             emitter.send(SseEmitter.event().name(eventName).data(json));
         } catch (Exception e) {
             cancelled.set(true);
+            onCancelRequested();
             log.debug("Agent SSE 发送中断（客户端可能已关闭连接）: {}", e.getMessage());
         }
     }
@@ -227,40 +267,32 @@ public abstract class BaseAgent {
         try {
             emitter.complete();
         } catch (Exception ignored) {
-            // already completed
         }
     }
 
     protected void cleanup() {
-        this.state = AgentState.IDLE;
+        setState(AgentState.IDLE);
         this.currentStep = 0;
+        this.stuckWarningPending = false;
+        this.recentActionSignatures.clear();
         this.messageList.clear();
     }
 
     protected void handleStuckState() {
-        String stuckPrompt = "监测到重复响应，请直接基于已有信息总结并结束任务。";
-        this.nextStepPrompt = stuckPrompt + "\n" + (this.nextStepPrompt != null ? this.nextStepPrompt : "");
+        this.stuckWarningPending = true;
     }
 
     protected boolean isStuck() {
-        List<Message> messages = this.messageList;
-        if (messages.size() < 2) {
+        if (recentActionSignatures.size() < duplicateThreshold) {
             return false;
         }
-
-        Message lastMessage = messages.get(messages.size() - 1);
-        if (lastMessage.getText() == null || lastMessage.getText().isEmpty()) {
-            return false;
-        }
-
-        int duplicateCount = 0;
-        for (int i = messages.size() - 2; i >= 0; i--) {
-            Message msg = messages.get(i);
-            if (msg.getMessageType() == MessageType.ASSISTANT && lastMessage.getText().equals(msg.getText())) {
-                duplicateCount++;
+        String last = recentActionSignatures.get(recentActionSignatures.size() - 1);
+        int count = 0;
+        for (int i = recentActionSignatures.size() - 1; i >= 0; i--) {
+            if (last.equals(recentActionSignatures.get(i))) {
+                count++;
             }
         }
-
-        return duplicateCount >= this.duplicateThreshold;
+        return count >= duplicateThreshold;
     }
 }

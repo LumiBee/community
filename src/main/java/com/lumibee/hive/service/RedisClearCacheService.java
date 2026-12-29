@@ -73,18 +73,14 @@ public class RedisClearCacheService {
     }
 
     public void clearUserRelatedCaches(long userId, String userName) {
-        // 清理用户文章列表缓存
         clearUserArticleCaches(userId);
-
-        // 清理用户相关缓存
         clearUserProfileCaches(userName);
+        clearUserProfileByIdCache(userId);
         clearUserStatusCaches(userId);
+    }
 
-        // 清除所有文章列表缓存
-        clearAllArticleListCaches();
-
-        // 清除所有标签列表缓存
-        clearAllTagListCaches();
+    public void clearUserProfileByIdCache(long userId) {
+        clearCachesByPattern(keyPrefix + "users::profile::id::" + userId);
     }
 
     public void clearArticleRelatedCaches(Article article) {
@@ -172,7 +168,7 @@ public class RedisClearCacheService {
      * 清除特定用户的草稿文章列表缓存
      */
     public void clearUserDraftCaches(long userId) {
-        clearCachesByPattern(keyPrefix + "articles::list::user::draft::" + userId + "::*");
+        clearCachesByPattern(keyPrefix + "articles::list::user::draft::" + userId);
     }
 
     /**
@@ -217,6 +213,10 @@ public class RedisClearCacheService {
         clearCachesByPattern(keyPrefix + "favorites::list::user::" + userId);
     }
 
+    public void clearFavoriteDetailCaches(long favoriteId) {
+        clearCachesByPattern(keyPrefix + "favorites::detail::" + favoriteId);
+    }
+
     /**
      * 清除作品集详情缓存
      * 
@@ -259,6 +259,21 @@ public class RedisClearCacheService {
     }
 
     public void clearCachesByPattern(String pattern) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            final String capturedPattern = pattern;
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            doClearCachesByPattern(capturedPattern);
+                        }
+                    });
+            return;
+        }
+        doClearCachesByPattern(pattern);
+    }
+
+    private void doClearCachesByPattern(String pattern) {
         log.info("清除缓存数据, pattern={}", pattern);
         try {
             // 使用非阻塞 SCAN 匹配模式键

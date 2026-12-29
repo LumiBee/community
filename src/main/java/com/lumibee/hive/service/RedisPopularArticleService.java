@@ -70,70 +70,37 @@ public class RedisPopularArticleService {
     }
 
     /**
-     * 增加文章浏览量
-     * 
-     * @param articleId 文章ID
+     * 增加文章热门榜浏览分（不再修改共享 hive::counter::article::view:: 键，避免双倍计数与 1 天 TTL 污染）
      */
     public void incrementArticleView(int articleId) {
         try {
-            // 增加浏览量
-            String viewKey = ARTICLE_VIEW_COUNT_KEY + articleId;
-            redisTemplate.opsForValue().increment(viewKey);
-            redisTemplate.expire(viewKey, 1, TimeUnit.DAYS);
-
+            redisTemplate.opsForZSet().incrementScore(POPULAR_ARTICLES_KEY, String.valueOf(articleId), 1.0);
         } catch (Exception e) {
-            log.error("增加文章浏览量失败: articleId={}", articleId, e);
+            log.debug("更新热门文章浏览分失败: articleId={}", articleId, e);
         }
     }
 
-    /**
-     * 增加文章点赞数
-     * 
-     * @param articleId 文章ID
-     */
     public void incrementArticleLike(int articleId) {
         try {
-            // 增加点赞数
-            String likeKey = ARTICLE_LIKE_COUNT_KEY + articleId;
-            redisTemplate.opsForValue().increment(likeKey);
-            redisTemplate.expire(likeKey, 1, TimeUnit.DAYS);
-
+            redisTemplate.opsForZSet().incrementScore(POPULAR_ARTICLES_KEY, String.valueOf(articleId), 3.0);
         } catch (Exception e) {
-            log.error("增加文章点赞数失败: articleId={}", articleId, e);
+            log.debug("更新热门文章点赞分失败: articleId={}", articleId, e);
         }
     }
 
-    /**
-     * 减少文章点赞数
-     * 
-     * @param articleId 文章ID
-     */
     public void decrementArticleLike(int articleId) {
         try {
-            // 减少点赞数
-            String likeKey = ARTICLE_LIKE_COUNT_KEY + articleId;
-            redisTemplate.opsForValue().decrement(likeKey);
-            redisTemplate.expire(likeKey, 1, TimeUnit.DAYS);
-
+            redisTemplate.opsForZSet().incrementScore(POPULAR_ARTICLES_KEY, String.valueOf(articleId), -3.0);
         } catch (Exception e) {
-            log.error("减少文章点赞数失败: articleId={}", articleId, e);
+            log.debug("更新热门文章点赞分失败: articleId={}", articleId, e);
         }
     }
 
-    /**
-     * 增加文章评论数
-     * 
-     * @param articleId 文章ID
-     */
     public void incrementArticleComment(int articleId) {
         try {
-            // 增加评论数
-            String commentKey = ARTICLE_COMMENT_COUNT_KEY + articleId;
-            redisTemplate.opsForValue().increment(commentKey);
-            redisTemplate.expire(commentKey, 1, TimeUnit.DAYS);
-
+            redisTemplate.opsForZSet().incrementScore(POPULAR_ARTICLES_KEY, String.valueOf(articleId), 5.0);
         } catch (Exception e) {
-            log.error("增加文章评论数失败: articleId={}", articleId, e);
+            log.debug("更新热门文章评论分失败: articleId={}", articleId, e);
         }
     }
 

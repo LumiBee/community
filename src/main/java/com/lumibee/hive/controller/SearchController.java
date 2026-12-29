@@ -70,6 +70,9 @@ public class SearchController {
     private ArticleMapper articleMapper;
 
     @Autowired(required = false)
+    private com.lumibee.hive.mapper.UserMapper userMapper;
+
+    @Autowired(required = false)
     private ObjectProvider<ChatClient.Builder> chatClientBuilderProvider;
 
     @Autowired(required = false)
@@ -291,6 +294,22 @@ public class SearchController {
         if (fallbackArticles == null) {
             return Collections.emptyList();
         }
+        Map<Long, com.lumibee.hive.model.User> authorMap = Collections.emptyMap();
+        if (userMapper != null) {
+            List<Long> authorIds = fallbackArticles.stream()
+                    .map(Article::getUserId)
+                    .filter(java.util.Objects::nonNull)
+                    .distinct()
+                    .collect(Collectors.toList());
+            if (!authorIds.isEmpty()) {
+                List<com.lumibee.hive.model.User> users = userMapper.selectBatchIds(authorIds);
+                if (users != null) {
+                    authorMap = users.stream().collect(Collectors.toMap(
+                            com.lumibee.hive.model.User::getId, u -> u, (a, b) -> a));
+                }
+            }
+        }
+        Map<Long, com.lumibee.hive.model.User> finalAuthorMap = authorMap;
         return fallbackArticles.stream().map(a -> {
             ArticleDocument doc = new ArticleDocument();
             doc.setId(a.getArticleId());
@@ -301,7 +320,11 @@ public class SearchController {
             doc.setViewCount(a.getViewCount());
             doc.setLikes(a.getLikes());
             doc.setUserId(a.getUserId());
+            com.lumibee.hive.model.User author = a.getUserId() != null ? finalAuthorMap.get(a.getUserId()) : null;
+            doc.setUserName(author != null ? author.getName() : "");
+            doc.setAvatarUrl(author != null ? author.getAvatarUrl() : "");
             doc.setBackgroundUrl(a.getBackgroundUrl());
+            doc.setStatus("published");
             doc.setGmtModified(a.getGmtModified() != null ? a.getGmtModified().toString() : null);
             return doc;
         }).collect(Collectors.toList());

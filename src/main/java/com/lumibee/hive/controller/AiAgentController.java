@@ -7,6 +7,7 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.lumibee.hive.agent.BeeManus;
@@ -61,18 +62,33 @@ public class AiAgentController {
         return javaApp.doChatSync(message, conversationId, userId);
     }
 
+    @GetMapping(value = "/iot_advisor/chat/sse", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(summary = "物联网固件与协议顾问SSE对话", description = "与物联网嵌入式与协议顾问进行SSE流式对话")
+    public SseEmitter doChatWithIotAdvisor(
+            @Parameter(description = "对话消息") String message,
+            @Parameter(description = "会话ID") String conversationId,
+            @AuthenticationPrincipal Principal principal,
+            HttpServletResponse response) {
+        if (response != null) {
+            response.setHeader("X-Accel-Buffering", "no");
+            response.setHeader("Cache-Control", "no-cache");
+        }
+        User currentUser = userService != null ? userService.getCurrentUserFromPrincipal(principal) : null;
+        Long userId = currentUser != null ? currentUser.getId() : null;
+        return javaApp.doChatStream(message, conversationId, userId);
+    }
+
     @GetMapping(value = "/java_guider/chat/sse/emitter", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    @Operation(summary = "Java指导SSE对话", description = "与Java指导AI进行SSE流式对话")
+    @Operation(summary = "兼容旧版SSE顾问对话路由", description = "转发至物联网嵌入式与协议顾问SSE流式对话")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "对话成功")
     })
     public SseEmitter doChatWithSseEmitter(
             @Parameter(description = "对话消息") String message,
             @Parameter(description = "会话ID") String conversationId,
-            @AuthenticationPrincipal Principal principal) {
-        User currentUser = userService != null ? userService.getCurrentUserFromPrincipal(principal) : null;
-        Long userId = currentUser != null ? currentUser.getId() : null;
-        return javaApp.doChatStream(message, conversationId, userId);
+            @AuthenticationPrincipal Principal principal,
+            HttpServletResponse response) {
+        return doChatWithIotAdvisor(message, conversationId, principal, response);
     }
 
     @GetMapping(value = "/manus/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

@@ -17,14 +17,16 @@ import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.model.tool.ToolCallingManager;
 import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.tool.ToolCallback;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,6 +42,7 @@ public class ToolCallAgent extends ReActAgent {
     private static final int MAX_CONTEXT_BUDGET_CHARS = 16_000;
     private static final int MAX_TOOL_RESPONSE_CHARS = 2_400;
     private static final long TOOL_EXECUTION_TIMEOUT_SECONDS = 20L;
+    private static final Duration THINK_STREAM_TIMEOUT = Duration.ofSeconds(90);
     private static final ExecutorService TOOL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private final ToolCallback[] availableTools;
@@ -48,6 +51,9 @@ public class ToolCallAgent extends ReActAgent {
     private final ChatOptions chatOptions;
     private String lastAssistantText = "";
 
+    private final AtomicReference<Future<?>> activeToolFuture = new AtomicReference<>();
+    private final AtomicReference<Disposable> activeStreamDisposable = new AtomicReference<>();
+
     public ToolCallAgent(ToolCallback[] availableTools) {
         super();
         this.availableTools = availableTools;
@@ -55,6 +61,18 @@ public class ToolCallAgent extends ReActAgent {
         this.chatOptions = ToolCallingChatOptions.builder()
                 .internalToolExecutionEnabled(false)
                 .build();
+    }
+
+    @Override
+    protected void onCancelRequested() {
+        Future<?> f = activeToolFuture.getAndSet(null);
+        if (f != null) {
+            f.cancel(true);
+        }
+        Disposable d = activeStreamDisposable.getAndSet(null);
+        if (d != null && !d.isDisposed()) {
+            d.dispose();
+        }
     }
 
     @Override
@@ -69,7 +87,9 @@ public class ToolCallAgent extends ReActAgent {
 
     @Override
     protected boolean stepStream(Consumer<AgentEvent> eventSink, AtomicBoolean cancelled) {
-        if (getCurrentStep() > 1 && getNextStepPrompt() != null && !getNextStepPrompt().isEmpty()) {
+        if (consumeStuckWarningPending()) {
+            getMessageList().add(new UserMessage("检测到重复工具调用，请停止重复调用，直接基于已有信息总结并给出最终答案。"));
+        } else if (getCurrentStep() > 1 && getNextStepPrompt() != null && !getNextStepPrompt().isEmpty()) {
             getMessageList().add(new UserMessage(getNextStepPrompt()));
         }
         trimHistoryToBudget(MAX_CONTEXT_BUDGET_CHARS);
@@ -84,7 +104,10 @@ public class ToolCallAgent extends ReActAgent {
                     .stream()
                     .chatResponse();
 
-            new MessageAggregator().aggregate(rawStream, aggregatedRef::set)
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            AtomicReference<Throwable> streamError = new AtomicReference<>();
+
+            Disposable disposable = new MessageAggregator().aggregate(rawStream, aggregatedRef::set)
                     .takeWhile(ignored -> !cancelled.get())
                     .doOnNext(chunk -> {
                         if (chunk == null || chunk.getResult() == null || chunk.getResult().getOutput() == null) {
@@ -98,7 +121,24 @@ public class ToolCallAgent extends ReActAgent {
                             eventSink.accept(new AgentEvent("delta", Map.of("text", delta)));
                         }
                     })
-                    .blockLast();
+                    .subscribe(
+                            ignored -> {},
+                            err -> {
+                                streamError.set(err);
+                                latch.countDown();
+                            },
+                            latch::countDown);
+            activeStreamDisposable.set(disposable);
+
+            boolean finished = latch.await(THINK_STREAM_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            if (!finished) {
+                disposable.dispose();
+                throw new TimeoutException("模型思考流超时");
+            }
+            if (streamError.get() != null && !cancelled.get()) {
+                Throwable err = streamError.get();
+                throw err instanceof Exception ex ? ex : new RuntimeException(err);
+            }
 
             if (cancelled.get()) {
                 setState(AgentState.FINISHED);
@@ -118,10 +158,17 @@ public class ToolCallAgent extends ReActAgent {
             log.info("{} 流式 think 完成，选择 {} 个工具", getName(), toolCallList.size());
 
             if (toolCallList.isEmpty()) {
+                recordActionSignature("text:" + this.lastAssistantText.hashCode());
                 getMessageList().add(assistantMessage);
                 setState(AgentState.FINISHED);
                 return streamedAnyDelta.get();
             }
+
+            String sig = toolCallList.stream()
+                    .map(tc -> tc.name() + "(" + (tc.arguments() != null ? tc.arguments().trim() : "") + ")")
+                    .sorted()
+                    .collect(Collectors.joining("|"));
+            recordActionSignature("tool:" + sig);
 
             List<String> toolNames = toolCallList.stream().map(AssistantMessage.ToolCall::name).toList();
             eventSink.accept(new AgentEvent("tool_call",
@@ -135,6 +182,15 @@ public class ToolCallAgent extends ReActAgent {
             eventSink.accept(new AgentEvent("tool_result",
                     Map.of("step", getCurrentStep(), "tools", toolNames, "preview", preview)));
 
+            if (getState() == AgentState.FINISHED && !streamedAnyDelta.get()
+                    && actResult != null && !actResult.isBlank()) {
+                eventSink.accept(new AgentEvent("delta", Map.of("text", actResult)));
+                return true;
+            }
+            return streamedAnyDelta.get();
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            setState(AgentState.FINISHED);
             return streamedAnyDelta.get();
         } catch (Exception e) {
             log.error("{} 流式 step 执行异常: {}", this.getName(), e.getMessage());
@@ -142,19 +198,20 @@ public class ToolCallAgent extends ReActAgent {
             getMessageList().add(new AssistantMessage(this.lastAssistantText));
             setState(AgentState.ERROR);
             return false;
+        } finally {
+            activeStreamDisposable.set(null);
         }
     }
 
     @Override
     public boolean think() {
-        // 仅在执行过工具后的后续步骤注入下一步引导提示，避免首轮对话强迫调用工具
-        if (getCurrentStep() > 1 && getNextStepPrompt() != null && !getNextStepPrompt().isEmpty()) {
-            UserMessage userMessage = new UserMessage(getNextStepPrompt());
-            getMessageList().add(userMessage);
+        if (consumeStuckWarningPending()) {
+            getMessageList().add(new UserMessage("检测到重复工具调用，请直接基于已有信息总结并结束任务。"));
+        } else if (getCurrentStep() > 1 && getNextStepPrompt() != null && !getNextStepPrompt().isEmpty()) {
+            getMessageList().add(new UserMessage(getNextStepPrompt()));
         }
         trimHistoryToBudget(MAX_CONTEXT_BUDGET_CHARS);
-        List<Message> messageList = getMessageList();
-        Prompt prompt = new Prompt(messageList, chatOptions);
+        Prompt prompt = new Prompt(getMessageList(), chatOptions);
         try {
             ChatResponse chatResponse = getChatClient().prompt(prompt)
                     .system(getSystemPrompt())
@@ -164,17 +221,22 @@ public class ToolCallAgent extends ReActAgent {
 
             this.toolCallChatResponse = chatResponse;
             AssistantMessage assistantMessage = chatResponse.getResult().getOutput();
-
             String result = assistantMessage.getText();
             this.lastAssistantText = result != null ? result : "";
             List<AssistantMessage.ToolCall> toolCallList = assistantMessage.getToolCalls();
             log.info("{} 执行 think，选择了 {} 个工具", getName(), toolCallList.size());
 
             if (toolCallList.isEmpty()) {
+                recordActionSignature("text:" + this.lastAssistantText.hashCode());
                 getMessageList().add(assistantMessage);
                 setState(AgentState.FINISHED);
                 return false;
             }
+            String sig = toolCallList.stream()
+                    .map(tc -> tc.name() + "(" + (tc.arguments() != null ? tc.arguments().trim() : "") + ")")
+                    .sorted()
+                    .collect(Collectors.joining("|"));
+            recordActionSignature("tool:" + sig);
             return true;
         } catch (Exception e) {
             log.error("{} 执行 think 方法时发生异常: {}", this.getName(), e.getMessage());
@@ -194,14 +256,16 @@ public class ToolCallAgent extends ReActAgent {
 
         Prompt prompt = new Prompt(getMessageList(), chatOptions);
         Long currentUserId = AgentUserContext.getCurrentUserId();
-        CompletableFuture<ToolExecutionResult> future = CompletableFuture.supplyAsync(() -> {
+        // 使用 ExecutorService.submit() 获取 FutureTask，cancel(true) 才能真正向虚拟线程发送中断信号
+        Future<ToolExecutionResult> future = TOOL_EXECUTOR.submit(() -> {
             AgentUserContext.setCurrentUserId(currentUserId);
             try {
                 return toolCallingManager.executeToolCalls(prompt, toolCallChatResponse);
             } finally {
                 AgentUserContext.clear();
             }
-        }, TOOL_EXECUTOR);
+        });
+        activeToolFuture.set(future);
 
         ToolExecutionResult toolExecutionResult;
         try {
@@ -217,8 +281,14 @@ public class ToolCallAgent extends ReActAgent {
                     .toList();
             getMessageList().add(ToolResponseMessage.builder().responses(timeoutResponses).build());
             return "工具调用超时（>" + TOOL_EXECUTION_TIMEOUT_SECONDS + "s），已中止阻塞等待";
+        } catch (InterruptedException ie) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            return "工具调用已被取消";
         } catch (Exception e) {
             throw new RuntimeException("工具执行失败: " + e.getMessage(), e);
+        } finally {
+            activeToolFuture.set(null);
         }
 
         setMessageList(new ArrayList<>(toolExecutionResult.conversationHistory()));
@@ -230,11 +300,16 @@ public class ToolCallAgent extends ReActAgent {
 
         boolean terminateToolCalled = toolResponseMessage.getResponses().stream()
                 .anyMatch(response -> "doTerminate".equals(response.name()));
-        if (terminateToolCalled) {
+        if (terminateToolCalled || toolExecutionResult.returnDirect()) {
             setState(AgentState.FINISHED);
         }
 
         log.info(results);
+        if (toolExecutionResult.returnDirect()) {
+            return toolResponseMessage.getResponses().stream()
+                    .map(ToolResponseMessage.ToolResponse::responseData)
+                    .collect(Collectors.joining("\n"));
+        }
         if (terminateToolCalled
                 && toolResponseMessage.getResponses().size() == 1
                 && this.lastAssistantText != null
@@ -244,9 +319,6 @@ public class ToolCallAgent extends ReActAgent {
         return results;
     }
 
-    /**
-     * 按字符预算裁剪历史消息窗口，同时保障带 toolCalls 的 AssistantMessage 与紧随其后的 ToolResponseMessage 原子成对保留或移除。
-     */
     void trimHistoryToBudget(int maxTotalChars) {
         List<Message> messages = getMessageList();
         if (messages == null || messages.isEmpty()) {

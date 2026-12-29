@@ -33,8 +33,6 @@ public class TagServiceImpl implements TagService {
     @Autowired
     private RedisClearCacheService redisClearCacheService;
     @Autowired
-    private RedisMonitoringService redisMonitoringService;
-    @Autowired
     private RedisCounterService redisCounterService;
 
     /**
@@ -112,34 +110,23 @@ public class TagServiceImpl implements TagService {
     @Cacheable(value = "tags::list::all", key = "''")
     @Transactional(readOnly = true)
     public List<TagDTO> selectAllTags() {
-        try {
-            List<TagDTO> result = tagMapper.selectAllTags();
-            if (result == null) {
-                log.warn("selectAllTags returned null");
-                return null;
-            }
-
-            // 从 Redis 获取每个标签的文章数量
-            for (TagDTO tag : result) {
-                try {
-                    int articleCount = redisCounterService.getTagArticleCount(tag.getTagId());
-                    if (!redisCounterService.existsTagArticleCount(tag.getTagId())) {
-                        // 如果 Redis 中没有数据，从数据库获取并设置到 Redis
-                        articleCount = tag.getArticleCount() != null ? tag.getArticleCount() : 0;
-                        redisCounterService.setTagArticleCount(tag.getTagId(), articleCount);
-                    }
-                    tag.setArticleCount(articleCount);
-                } catch (Exception e) {
-                    log.error("获取标签 {} 文章数量时出错: {}", tag.getTagId(), e.getMessage());
-                    // 如果 Redis 出错，使用数据库中的值
-                }
-            }
-
-            return result;
-        } catch (Exception e) {
-            log.error("Error occurred while selecting all tags", e);
-            return null;
+        List<TagDTO> result = tagMapper.selectAllTags();
+        if (result == null) {
+            return List.of();
         }
+        for (TagDTO tag : result) {
+            try {
+                int articleCount = redisCounterService.getTagArticleCount(tag.getTagId());
+                if (!redisCounterService.existsTagArticleCount(tag.getTagId())) {
+                    articleCount = tag.getArticleCount() != null ? tag.getArticleCount() : 0;
+                    redisCounterService.setTagArticleCount(tag.getTagId(), articleCount);
+                }
+                tag.setArticleCount(articleCount);
+            } catch (Exception e) {
+                log.debug("获取标签 {} Redis 计数降级为 DB 值: {}", tag.getTagId(), e.getMessage());
+            }
+        }
+        return result;
     }
 
     /**
@@ -184,32 +171,22 @@ public class TagServiceImpl implements TagService {
             return null;
         }
 
-        try {
-            TagDTO result = tagMapper.selectBySlug(slug.trim());
-            if (result == null) {
-                log.debug("No tag found for slug: {}", slug);
-                return null;
-            }
-
-            // 从 Redis 获取标签的文章数量
-            try {
-                int articleCount = redisCounterService.getTagArticleCount(result.getTagId());
-                if (!redisCounterService.existsTagArticleCount(result.getTagId())) {
-                    // 如果 Redis 中没有数据，从数据库获取并设置到 Redis
-                    articleCount = result.getArticleCount() != null ? result.getArticleCount() : 0;
-                    redisCounterService.setTagArticleCount(result.getTagId(), articleCount);
-                }
-                result.setArticleCount(articleCount);
-            } catch (Exception e) {
-                log.error("获取标签 {} 文章数量时出错: {}", result.getTagId(), e.getMessage());
-                // 如果 Redis 出错，使用数据库中的值
-            }
-
-            return result;
-        } catch (Exception e) {
-            log.error("Error occurred while selecting tag by slug: {}", slug, e);
+        TagDTO result = tagMapper.selectBySlug(slug.trim());
+        if (result == null) {
+            log.debug("No tag found for slug: {}", slug);
             return null;
         }
+        try {
+            int articleCount = redisCounterService.getTagArticleCount(result.getTagId());
+            if (!redisCounterService.existsTagArticleCount(result.getTagId())) {
+                articleCount = result.getArticleCount() != null ? result.getArticleCount() : 0;
+                redisCounterService.setTagArticleCount(result.getTagId(), articleCount);
+            }
+            result.setArticleCount(articleCount);
+        } catch (Exception e) {
+            log.debug("获取标签 {} Redis 计数降级为 DB 值: {}", result.getTagId(), e.getMessage());
+        }
+        return result;
     }
 
     public Tag selectOrCreateTag(String tagName) {
@@ -235,9 +212,9 @@ public class TagServiceImpl implements TagService {
 
         try {
             tagMapper.insert(newTag);
+            redisClearCacheService.clearAllTagListCaches();
             return newTag;
         } catch (Exception e) {
-            // 如果插入失败，可能是因为并发问题，重新查询一次
             return tagMapper.selectOne(queryWrapper);
         }
 

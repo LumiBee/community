@@ -30,19 +30,21 @@ class RagEvaluationServiceTest {
     }
 
     @Test
-    void loadsExpanded44CaseDatasetWithIotMultiHopAndNegativeTrap() {
+    void loadsExpanded64CaseDatasetAnd16MultiturnCases() {
         RagEvaluationService service = new RagEvaluationService(
                 providerOf(null), new HybridRagRetriever(providerOf(null)),
                 providerOf(null), providerOf(null), providerOf(null), new ObjectMapper());
 
         List<RagEvaluationService.EvalCase> dataset = service.loadDefaultDataset();
-        assertEquals(44, dataset.size());
-        assertTrue(dataset.stream().anyMatch(c -> "multi_hop".equals(c.getCategory())));
+        assertEquals(64, dataset.size());
+        long iotCount = dataset.stream().filter(c -> c.getDomain() != null && c.getDomain().startsWith("iot")).count();
+        assertTrue(iotCount >= 48, "IoT 题占比应 >= 75%, 实际: " + iotCount);
+        assertTrue(dataset.stream().anyMatch(c -> "multi_hop".equals(c.getCategory())
+                && c.getEvidenceGroups() != null && c.getEvidenceGroups().size() >= 2));
         assertTrue(dataset.stream().anyMatch(c -> "negative_trap".equals(c.getCategory()) && !c.isAnswerable()));
-        assertTrue(dataset.stream().anyMatch(c -> c.getExpectedSources() != null
-                && c.getExpectedSources().contains("MQTT物联网通信协议与心跳重连实战.md")));
-        assertTrue(dataset.stream().anyMatch(c -> c.getExpectedSources() != null
-                && c.getExpectedSources().contains("ESP32与STM32低功耗边缘网关数据采集设计.md")));
+
+        List<RagEvaluationService.EvalCase> multiturn = service.loadMultiturnDataset();
+        assertEquals(16, multiturn.size());
     }
 
     @Test
@@ -63,6 +65,21 @@ class RagEvaluationServiceTest {
         double ctxPrec = service.computeContextPrecision(docs, evalCase, 5);
         assertEquals(1.0, ndcg, 0.001);
         assertEquals(1.0, ctxPrec, 0.001);
+
+        // 单文档多别名不得抬高 IDCG 导致 NDCG 假倒挂
+        RagEvaluationService.EvalCase aliasedCase = new RagEvaluationService.EvalCase(
+                "q-alias", "exact_term", "Redis 持久化",
+                List.of("Redis08_持久化.md", "Redis08_持久化", "持久化指南"), List.of("RDB"), true);
+        assertEquals(1.0, service.computeNdcgAtK(docs, aliasedCase, 5), 0.001);
+
+        double[] alce = service.computeAlceCitationMetrics(
+                "Redis 支持 RDB 和 AOF 持久化 [1]。",
+                List.of(com.lumibee.hive.dto.RagCitationDTO.builder().index(1).sourceName("Redis08_持久化.md").build()),
+                evalCase);
+        assertEquals(1.0, alce[0], 0.001);
+        assertEquals(1.0, alce[1], 0.001);
+        assertEquals(1.0, alce[2], 0.001);
+        assertEquals(1.0, service.computeKeyPointRecall("Redis 支持 RDB 和 AOF。", evalCase), 0.001);
 
         String judgeJson = """
                 {"totalClaims": 4, "supportedClaims": 3, "unsupportedClaims": ["未提及的集群阈值"], "faithfulness": 4, "answerRelevance": 5, "refusalCorrect": true, "reason": "基本忠实"}
@@ -162,6 +179,7 @@ class RagEvaluationServiceTest {
 
         when(builder.build()).thenReturn(judgeClient);
         when(judgeClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.options(any())).thenReturn(reqSpec);
         when(reqSpec.system(any(String.class))).thenReturn(reqSpec);
         org.mockito.ArgumentCaptor<String> userInputCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
         when(reqSpec.user(userInputCaptor.capture())).thenReturn(reqSpec);

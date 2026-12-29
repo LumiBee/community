@@ -96,7 +96,7 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       ES_URIS: http://elasticsearch-search:9200
       SPRING_ELASTICSEARCH_URIS: http://elasticsearch-search:9200
-      DB_URL: jdbc:mysql://mysql-db:3306/community?useUnicode=true&characterEncoding=utf-8&serverTimezone=UTC&useSSL=false&allowPublicKeyRetrieval=true
+      DB_URL: jdbc:mysql://mysql-db:3306/community?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
       DB_USERNAME: ${DB_USERNAME:-root}
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
     volumes:
@@ -105,10 +105,38 @@ services:
     networks:
       - hive-net
 
+  # 5. Eclipse Mosquitto MQTT Broker（物联网遥测接入）
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: hive-mosquitto
+    restart: always
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-data:/mosquitto/data
+    networks:
+      - hive-net
+
+  # 6. 物联网多节点边缘仿真器
+  iot-simulator:
+    build: ./docker/iot-simulator
+    container_name: hive-iot-simulator
+    restart: always
+    depends_on:
+      - mosquitto
+    environment:
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      PUBLISH_INTERVAL_SEC: "5.0"
+    networks:
+      - hive-net
+
 volumes:
   mysql-data:
   redis-data:
   es-data:
+  mosquitto-data:
 
 networks:
   hive-net:

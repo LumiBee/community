@@ -31,6 +31,15 @@ public interface ArticleMapper extends BaseMapper<Article> {
         @Update("UPDATE articles SET view_count = view_count + 1 WHERE article_id = #{articleId}")
         void incrementViewCount(@Param("articleId") Integer articleId);
 
+        @Update("UPDATE articles SET view_count = GREATEST(COALESCE(view_count, 0), #{viewCount}) WHERE article_id = #{articleId} AND deleted = 0")
+        int updateViewCountMonotonic(@Param("articleId") Integer articleId, @Param("viewCount") int viewCount);
+
+        @Update("UPDATE articles SET points_awarded = 1 WHERE article_id = #{articleId} AND points_awarded = 0")
+        int markPointsAwarded(@Param("articleId") Integer articleId);
+
+        @Update("UPDATE articles SET sync_version = COALESCE(sync_version, 1) + 1 WHERE article_id = #{articleId}")
+        int bumpSyncVersion(@Param("articleId") Integer articleId);
+
         @Select("SELECT article_id, title, slug, excerpt, view_count, likes, a.gmt_modified, a.user_id, u.name AS userName, u.avatar_url "
                         + // 按需选择字段
                         "FROM articles a " +

@@ -45,8 +45,6 @@ public class FavoriteServiceImpl implements FavoriteService {
     @Autowired
     private RedisClearCacheService redisClearCacheService;
     @Autowired
-    private RedisMonitoringService redisMonitoringService;
-    @Autowired
     private RedisCounterService redisCounterService;
 
     @Override
@@ -253,17 +251,27 @@ public class FavoriteServiceImpl implements FavoriteService {
     public Map<String, Object> removeAllArticlesFromFavorite(Long userId, Integer articleId) {
         Map<String, Object> result = new HashMap<>();
 
+        QueryWrapper<ArticleFavorites> affectedQuery = new QueryWrapper<>();
+        affectedQuery.eq("article_id", articleId).eq("user_id", userId);
+        List<Long> affectedFavoriteIds = articleFavoritesMapper.selectList(affectedQuery).stream()
+                .map(ArticleFavorites::getFavoriteId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
+
         int deletedRows = articleFavoritesMapper.deleteByArticleId(articleId, userId);
 
         if (deletedRows > 0) {
-            // 更新 Redis 计数器
             try {
-                // 文章被收藏次数 -deletedRows
-                redisCounterService.incrementBy("article:favorite:" + articleId, -deletedRows);
-                // 用户收藏文章数量 -deletedRows
-                redisCounterService.incrementBy("user:favorite:" + userId, -deletedRows);
+                redisCounterService.incrementBy("article::favorite::" + articleId, -deletedRows);
+                redisCounterService.incrementBy("user::favorite::" + userId, -deletedRows);
+                for (Long favId : affectedFavoriteIds) {
+                    redisCounterService.decrementFavoriteArticle(favId);
+                    redisClearCacheService.clearFavoriteDetailCaches(favId);
+                }
+                redisClearCacheService.clearUserFavoritesCaches(userId);
             } catch (Exception e) {
-                System.err.println("更新 Redis 计数器时出错: " + e.getMessage());
+                // Ignore Redis failure to keep DB transaction intact
             }
 
             result.put("success", true);
@@ -274,7 +282,7 @@ public class FavoriteServiceImpl implements FavoriteService {
         }
 
         result.put("isFavorited", false);
-
+        result.put("favorited", false);
         return result;
     }
 
@@ -300,6 +308,11 @@ public class FavoriteServiceImpl implements FavoriteService {
         queryWrapper.eq("favorite_id", favoriteId);
         articleFavoritesMapper.delete(queryWrapper);
         favoriteMapper.removeById(favorite.getId());
+        try {
+            redisClearCacheService.clearFavoriteDetailCaches(favorite.getId());
+            redisClearCacheService.clearUserFavoritesCaches(userId);
+        } catch (Exception ignored) {
+        }
 
         result.put("success", true);
         result.put("message", "收藏夹已成功删除");
@@ -332,10 +345,14 @@ public class FavoriteServiceImpl implements FavoriteService {
             return result;
         }
 
-        // 更新收藏夹名称
         favorite.setName(newName.trim());
         favorite.setGmtModified(LocalDateTime.now());
         favoriteMapper.updateById(favorite);
+        try {
+            redisClearCacheService.clearFavoriteDetailCaches(favorite.getId());
+            redisClearCacheService.clearUserFavoritesCaches(userId);
+        } catch (Exception ignored) {
+        }
 
         result.put("success", true);
         result.put("message", "收藏夹名称已成功更新");
@@ -352,16 +369,13 @@ public class FavoriteServiceImpl implements FavoriteService {
         Integer deleted = articleFavoritesMapper.deleteByArticleIdAndFavoriteId(articledId, favoriteId, userId);
 
         if (deleted > 0) {
-            // 更新 Redis 计数器
             try {
-                // 文章被收藏次数 -1
                 redisCounterService.decrementArticleFavorite(articledId);
-                // 收藏夹文章数量 -1
                 redisCounterService.decrementFavoriteArticle(favoriteId);
-                // 用户收藏文章数量 -1
                 redisCounterService.decrementUserFavorite(userId);
-            } catch (Exception e) {
-                System.err.println("更新 Redis 计数器时出错: " + e.getMessage());
+                redisClearCacheService.clearFavoriteDetailCaches(favoriteId);
+                redisClearCacheService.clearUserFavoritesCaches(userId);
+            } catch (Exception ignored) {
             }
 
             result.put("success", true);
@@ -371,7 +385,16 @@ public class FavoriteServiceImpl implements FavoriteService {
             result.put("message", "未找到对应的收藏记录或移除失败");
         }
 
-        result.put("isFavorited", false);
+        boolean stillFavorited = false;
+        try {
+            Long remaining = articleFavoritesMapper.selectCount(new QueryWrapper<ArticleFavorites>()
+                    .eq("article_id", articledId)
+                    .eq("user_id", userId));
+            stillFavorited = remaining != null && remaining > 0;
+        } catch (Exception ignored) {
+        }
+        result.put("isFavorited", stillFavorited);
+        result.put("favorited", stillFavorited);
 
         return result;
     }

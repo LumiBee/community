@@ -17,4 +17,6 @@ public class ArticlePublishRequestDTO {
 
     private List<String> tagsName;
     private String portfolioName;
+    private String coverImg;
+    private Boolean allowComments;
 }

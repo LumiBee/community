@@ -17,6 +17,6 @@ public class SitemapUrl {
 
     public SitemapUrl(String loc, LocalDate lastMod) {
         this.loc = loc;
-        this.lastMod = LocalDate.now();
+        this.lastMod = lastMod != null ? lastMod : LocalDate.now();
     }
 }

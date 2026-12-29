@@ -13,8 +13,11 @@ public class OkHttpAiService {
 
     @Autowired private OkHttpService okHttpService;
 
-    @Value("${deepseek.api.key}")
+    @Value("${deepseek.api.key:}")
     private String deepseekApiKey;
+
+    @Autowired(required = false)
+    private org.springframework.ai.chat.client.ChatClient.Builder chatClientBuilder;
 
     private static final String DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
 
@@ -24,15 +27,27 @@ public class OkHttpAiService {
 
     // 同步生成摘要
     public String generateSummary(String textContent, int maxLength) {
+        String prompt = "请为以下文本生成一个不多于 " + maxLength + " 字的摘要：\n" + textContent
+                + "\n输出的内容应该只包含摘要内容，而没有其他任何多余的信息。如果文本过短，请直接返回原文。";
+        if (chatClientBuilder != null && (deepseekApiKey == null || deepseekApiKey.isBlank())) {
+            try {
+                String generated = chatClientBuilder.build()
+                        .prompt()
+                        .user(prompt)
+                        .call()
+                        .content();
+                if (generated != null && !generated.isBlank()) {
+                    return generated.trim();
+                }
+            } catch (Exception ignored) {
+            }
+        }
         try {
             DeepSeekRequest request = createRequest(textContent, maxLength);
-            
-            // 创建包含API密钥的请求头
             Headers headers = new Headers.Builder()
                     .add("Authorization", "Bearer " + deepseekApiKey)
                     .add("Content-Type", "application/json")
                     .build();
-            
             DeepSeekResponse response = okHttpService.post(
                     DEEPSEEK_API_URL,
                     request,
@@ -48,7 +63,7 @@ public class OkHttpAiService {
     private DeepSeekRequest createRequest(String textContent, int maxLength) {
         DeepSeekMessage message = new DeepSeekMessage();
         message.setRole("user");
-        message.setContent("请为一下文本生成一个不多于 " + maxLength + " 字的摘要：\n" + textContent + "。输出的内容应该只包含摘要内容，而没有其他任何多余的信息！如果文本过短，请直接返回原文。");
+        message.setContent("请为以下文本生成一个不多于 " + maxLength + " 字的摘要：\n" + textContent + "。输出的内容应该只包含摘要内容，而没有其他任何多余的信息。如果文本过短，请直接返回原文。");
 
         DeepSeekRequest request = new DeepSeekRequest();
         request.setModel("deepseek-chat");

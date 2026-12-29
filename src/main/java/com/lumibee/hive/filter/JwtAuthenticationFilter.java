@@ -8,6 +8,7 @@ import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
@@ -38,6 +39,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Autowired
     private JwtUtil jwtUtil;
 
+    @Autowired(required = false)
+    private StringRedisTemplate stringRedisTemplate;
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
@@ -61,27 +65,21 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
                     // 如果令牌有效，则设置认证信息
                     if (isValid) {
-                        // 从JWT中获取用户ID
-                        Long userId = jwtUtil.getUserIdFromToken(jwt);
-
-                        // 根据用户ID获取用户信息
-                        User user = userService.selectById(userId);
-
-                        if (user != null) {
-                            // 创建认证令牌
-                            UsernamePasswordAuthenticationToken authentication =
-                                    new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities());
-
-                            // 设置认证详情
-                            authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-
-                            // 设置安全上下文
-                            SecurityContextHolder.getContext().setAuthentication(authentication);
-                            // log.info("用户认证成功，用户ID: {}, 用户名: {}", userId, user.getName());
-                        } else {
-                            // 即使JWT有效，但找不到用户
-                            log.warn("JWT was valid, but no user found with ID: {}", userId);
+                        if (isBlacklisted(jwt)) {
+                            log.debug("Rejected blacklisted JWT for {}", request.getRequestURI());
                             SecurityContextHolder.clearContext();
+                        } else {
+                            Long userId = jwtUtil.getUserIdFromToken(jwt);
+                            User user = userService.selectById(userId);
+                            if (user != null) {
+                                UsernamePasswordAuthenticationToken authentication =
+                                        new UsernamePasswordAuthenticationToken(user, null, user.getAuthorities());
+                                authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+                                SecurityContextHolder.getContext().setAuthentication(authentication);
+                            } else {
+                                log.warn("JWT was valid, but no user found with ID: {}", userId);
+                                SecurityContextHolder.clearContext();
+                            }
                         }
                     }
                 } catch (Exception e) {
@@ -122,6 +120,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         }
 
         return null;
+    }
+
+    private boolean isBlacklisted(String jwt) {
+        if (stringRedisTemplate == null) {
+            return false;
+        }
+        try {
+            String jti = jwtUtil.getJtiFromToken(jwt);
+            if (!StringUtils.hasText(jti)) {
+                return false;
+            }
+            return Boolean.TRUE.equals(stringRedisTemplate.hasKey("hive:jwt:blacklist:" + jti));
+        } catch (Exception e) {
+            log.debug("JWT 黑名单检查降级放行: {}", e.getMessage());
+            return false;
+        }
     }
     
 }

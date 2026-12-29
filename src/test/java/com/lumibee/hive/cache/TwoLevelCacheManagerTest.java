@@ -111,4 +111,31 @@ class TwoLevelCacheManagerTest {
         String gadgetJson = "[\"javax.naming.InitialContext\",{}]";
         assertThrows(Exception.class, () -> mapper.readValue(gadgetJson, Object.class));
     }
+
+    @Test
+    void normalizesKeysCachesNullSentinelAndEvictsByPrefix() {
+        ConcurrentMapCache l2 = new ConcurrentMapCache("articles::list");
+        CacheManager l2Manager = mock(CacheManager.class);
+        when(l2Manager.getCache("articles::list")).thenReturn(l2);
+        StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+
+        TwoLevelCacheManager manager = new TwoLevelCacheManager(l2Manager, redisTemplate);
+        TwoLevelCache cache = (TwoLevelCache) manager.getCache("articles::list");
+
+        cache.put(123, "int-key-val");
+        assertEquals("int-key-val", cache.get("123", String.class));
+
+        cache.putLocal("missing", null);
+        Cache.ValueWrapper nullHit = cache.get("missing");
+        assertNotNull(nullHit);
+        assertNull(nullHit.get());
+
+        cache.putLocal("user:42:p1", "a");
+        cache.putLocal("user:42:p2", "b");
+        cache.putLocal("user:99:p1", "c");
+        cache.evictLocalByKeyPrefix("user:42:");
+        assertNull(cache.get("user:42:p1"));
+        assertNull(cache.get("user:42:p2"));
+        assertEquals("c", cache.get("user:99:p1", String.class));
+    }
 }

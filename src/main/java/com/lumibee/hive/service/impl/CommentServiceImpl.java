@@ -31,8 +31,6 @@ public class CommentServiceImpl implements CommentService {
     private ArticleMapper articleMapper;
     @Autowired
     private CacheManager cacheManager;
-    @Autowired
-    private RedisMonitoringService redisMonitoringService;
 
     @Override
     @Cacheable(value = "comments::list::article", key = "#articleId")
@@ -73,21 +71,23 @@ public class CommentServiceImpl implements CommentService {
         if (articleId == null || content == null || content.trim().isEmpty() || userId == null) {
             throw new IllegalArgumentException("文章ID、评论内容和用户ID不能为空");
         }
+        Article targetArticle = articleMapper.selectById(articleId);
+        if (targetArticle == null || (targetArticle.getDeleted() != null && targetArticle.getDeleted() != 0)
+                || targetArticle.getStatus() != Article.ArticleStatus.published) {
+            throw new IllegalArgumentException("文章不存在或尚未发布");
+        }
 
         Comments comment = new Comments();
         comment.setArticleId(articleId);
         comment.setUserId(userId);
         comment.setContent(content.trim());
-        // 注意：gmtCreate 和 gmtModified 有 @TableField(fill = FieldFill.INSERT)
-        // 注解，会自动填充，不需要手动设置
 
         if (parentId != null) {
             Comments parentComment = commentMapper.selectById(parentId);
-            if (parentComment == null) {
-                throw new IllegalArgumentException("父评论不存在: " + parentId);
+            if (parentComment == null || !articleId.equals(parentComment.getArticleId())) {
+                throw new IllegalArgumentException("父评论不存在或不属于当前文章");
             }
             comment.setParentCommentId(parentId);
-            // 设置根评论ID：如果父评论有根评论ID，使用父评论的根评论ID；否则使用父评论ID作为根评论ID
             comment.setRootCommentId(
                     parentComment.getRootCommentId() != null ? parentComment.getRootCommentId() : parentId);
         }

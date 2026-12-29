@@ -44,4 +44,7 @@ public class ArticleDocument {
 
     @Field(type = FieldType.Long)
     private Long userId;
+
+    @Field(type = FieldType.Keyword)
+    private String status;
 }

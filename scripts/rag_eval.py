@@ -75,21 +75,50 @@ def run_async_eval(
             raise RuntimeError(f"异步评测失败: {status.get('error')}")
         time.sleep(1.5)
 
-    out_json = Path(f"{output_prefix}.json")
-    out_csv = Path(f"{output_prefix}.csv")
-    out_md = Path(f"{output_prefix}.md")
+    ts_dir = Path(output_prefix).parent / f"run_{time.strftime('%Y%m%d_%H%M%S')}"
+    if output_prefix == "rag_ablation":
+        ts_dir.mkdir(parents=True, exist_ok=True)
+        out_prefix_path = ts_dir / "rag_ablation"
+    else:
+        out_prefix_path = Path(output_prefix)
+        out_prefix_path.parent.mkdir(parents=True, exist_ok=True)
+
+    out_json = Path(f"{out_prefix_path}.json")
+    out_csv = Path(f"{out_prefix_path}.csv")
+    out_md = Path(f"{out_prefix_path}.md")
+    out_meta = out_prefix_path.parent / "run_metadata.json"
     out_json.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    out_meta.write_text(
+        json.dumps(
+            {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "baseUrl": base,
+                "jobId": job_id,
+                "modes": modes,
+                "topK": top_k,
+                "includeGenerationEval": include_gen,
+                "generationSampleLimit": gen_limit,
+                "datasetPath": dataset_path or "classpath:rag/eval-dataset.json",
+                "judgeModel": report.get("judgeModel", "default"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
     results = report.get("results", {})
     csv_fields = [
-        "mode", "hitRateAt1", "hitRateAt3", "hitRateAt5", "mrrAt5", "ndcgAt5",
-        "avgContextPrecision", "avgKeywordCoverage", "outOfDomainRejectionRate",
-        "avgLatencyMs", "p95LatencyMs", "avgClaimFaithfulness", "avgFaithfulness", "avgAnswerRelevance",
+        "mode", "hitRateAt1", "hitRateAt3", "hitRateAt5", "recallAt5", "allHopRecallAt5",
+        "mrrAt5", "fullHopMrrAt5", "ndcgAt5", "avgContextPrecision", "avgKeywordCoverage",
+        "falseRefusalRate", "outOfDomainRejectionRate", "avgLatencyMs", "p95LatencyMs",
+        "avgClaimFaithfulness", "avgFaithfulness", "avgAnswerRelevance",
+        "avgCitationPrecision", "avgCitationRecall", "avgCitationF1", "avgKeyPointRecall",
     ]
     rows = []
     md_lines = [
-        "| 策略 | Hit@1 | Hit@5 | MRR@5 | NDCG@5 | 库外拒答率 | 平均耗时(ms) | P95耗时(ms) | 声明忠实度 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| 策略 | Hit@1 | Hit@5 | Recall@5 | All-Hop@5 | MRR@5 | Full-Hop MRR | NDCG@5 | 误拒率 | 库外拒答率 | 平均(ms) | P95(ms) | 声明忠实度 | 引用F1 | 要点召回 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for mode in report.get("modes", modes):
         m = results.get(mode, {})
@@ -99,26 +128,37 @@ def run_async_eval(
             "hitRateAt1": m.get("hitRateAt1", 0),
             "hitRateAt3": m.get("hitRateAt3", 0),
             "hitRateAt5": m.get("hitRateAt5", 0),
+            "recallAt5": m.get("recallAt5", 0),
+            "allHopRecallAt5": m.get("allHopRecallAt5", 0),
             "mrrAt5": m.get("mrrAt5", 0),
+            "fullHopMrrAt5": m.get("fullHopMrrAt5", 0),
             "ndcgAt5": m.get("ndcgAt5", 0),
             "avgContextPrecision": m.get("avgContextPrecision", 0),
             "avgKeywordCoverage": m.get("avgKeywordCoverage", 0),
+            "falseRefusalRate": m.get("falseRefusalRate", 0),
             "outOfDomainRejectionRate": m.get("outOfDomainRejectionRate", 0),
             "avgLatencyMs": m.get("avgLatencyMs", 0),
             "p95LatencyMs": m.get("p95LatencyMs", 0),
             "avgClaimFaithfulness": gen.get("avgClaimFaithfulness", ""),
             "avgFaithfulness": gen.get("avgFaithfulness", ""),
             "avgAnswerRelevance": gen.get("avgAnswerRelevance", ""),
+            "avgCitationPrecision": gen.get("avgCitationPrecision", ""),
+            "avgCitationRecall": gen.get("avgCitationRecall", ""),
+            "avgCitationF1": gen.get("avgCitationF1", ""),
+            "avgKeyPointRecall": gen.get("avgKeyPointRecall", ""),
         })
         claim_str = (
             f"{gen['avgClaimFaithfulness'] * 100:.1f}% ({gen.get('avgFaithfulness', 0):.2f}/5)"
             if "avgClaimFaithfulness" in gen else "-"
         )
+        cite_f1_str = f"{gen['avgCitationF1'] * 100:.1f}%" if "avgCitationF1" in gen else "-"
+        kp_str = f"{gen['avgKeyPointRecall'] * 100:.1f}%" if "avgKeyPointRecall" in gen else "-"
         md_lines.append(
             f"| {mode} | {m.get('hitRateAt1', 0) * 100:.1f}% | {m.get('hitRateAt5', 0) * 100:.1f}% | "
-            f"{m.get('mrrAt5', 0):.4f} | {m.get('ndcgAt5', 0):.4f} | "
-            f"{m.get('outOfDomainRejectionRate', 0) * 100:.1f}% | "
-            f"{m.get('avgLatencyMs', 0):.1f} | {m.get('p95LatencyMs', 0)} | {claim_str} |"
+            f"{m.get('recallAt5', 0) * 100:.1f}% | {m.get('allHopRecallAt5', 0) * 100:.1f}% | "
+            f"{m.get('mrrAt5', 0):.4f} | {m.get('fullHopMrrAt5', 0):.4f} | {m.get('ndcgAt5', 0):.4f} | "
+            f"{m.get('falseRefusalRate', 0) * 100:.1f}% | {m.get('outOfDomainRejectionRate', 0) * 100:.1f}% | "
+            f"{m.get('avgLatencyMs', 0):.1f} | {m.get('p95LatencyMs', 0)} | {claim_str} | {cite_f1_str} | {kp_str} |"
         )
 
     with out_csv.open("w", newline="", encoding="utf-8-sig") as f:
@@ -184,9 +224,17 @@ def query_sse(
                     except json.JSONDecodeError:
                         pass
                 else:
+                    text = payload
+                    if current_event == "delta":
+                        try:
+                            parsed = json.loads(payload)
+                            if isinstance(parsed, dict) and "text" in parsed:
+                                text = str(parsed["text"])
+                        except json.JSONDecodeError:
+                            pass
                     if ttft is None:
                         ttft = time.perf_counter() - start
-                    chunks.append(payload)
+                    chunks.append(text)
 
     total_time = time.perf_counter() - start
     return (

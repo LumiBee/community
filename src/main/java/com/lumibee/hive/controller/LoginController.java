@@ -1,35 +1,38 @@
 package com.lumibee.hive.controller;
 
-import java.io.IOException;
-import java.util.HashMap;
-import java.util.Map;
-
+import com.lumibee.hive.model.User;
 import com.lumibee.hive.utils.JwtUtil;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.lumibee.hive.model.User;
-// import com.lumibee.hive.service.RedisSessionService; // 注释掉Session服务
-
-import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.Parameter;
-import io.swagger.v3.oas.annotations.responses.ApiResponse;
-import io.swagger.v3.oas.annotations.responses.ApiResponses;
-import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import lombok.extern.log4j.Log4j2;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.Map;
 
 @RestController
 @Log4j2
@@ -39,106 +42,64 @@ public class LoginController {
     @Autowired
     private AuthenticationManager authenticationManager;
 
-    // 仅使用JWT，不再使用RememberMe或服务端Session
-
     @Autowired
     private JwtUtil jwtUtil;
 
-    // 不再使用服务端Session
+    @Autowired(required = false)
+    private StringRedisTemplate stringRedisTemplate;
 
-    /**
-     * 重定向登录页面到Vue SPA
-     */
+    @Value("${app.frontend.base-url:http://localhost:3000}")
+    private String frontendBaseUrl;
+
+    @Value("${app.cookie.secure:false}")
+    private boolean cookieSecure;
+
     @GetMapping("/login")
     @Operation(summary = "重定向到登录页面", description = "重定向到Vue SPA的登录页面")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "302", description = "重定向到前端登录页面")
     })
-    public void redirectToLoginSPA(HttpServletRequest request, HttpServletResponse response) throws IOException {
-        // 重定向到前端登录页面
-        String frontendUrl = "https://www.hivelumi.com/login";
-        response.sendRedirect(frontendUrl);
+    public void redirectToLoginSPA(HttpServletResponse response) throws IOException {
+        String base = frontendBaseUrl.endsWith("/")
+                ? frontendBaseUrl.substring(0, frontendBaseUrl.length() - 1)
+                : frontendBaseUrl;
+        response.sendRedirect(base + "/login");
     }
 
-    /**
-     * API登录端点，用于处理前端AJAX登录请求
-     */
     @PostMapping("/login")
-    @Operation(summary = "用户登录", description = "处理用户登录请求，支持记住我功能")
+    @Operation(summary = "用户登录", description = "处理用户登录请求")
     @ApiResponses(value = {
             @ApiResponse(responseCode = "200", description = "登录成功"),
             @ApiResponse(responseCode = "401", description = "登录失败，用户名或密码错误"),
             @ApiResponse(responseCode = "400", description = "请求参数错误")
     })
     public ResponseEntity<?> apiLogin(
-            @Parameter(description = "登录请求参数") @RequestBody Map<String, String> loginRequest,
-            HttpServletRequest request,
-            HttpServletResponse response) {
-
-        // 输入验证
+            @Parameter(description = "登录请求参数") @RequestBody Map<String, String> loginRequest) {
         String account = loginRequest.get("account");
         String password = loginRequest.get("password");
-        String rememberMe = loginRequest.get("remember-me");
 
         if (account == null || account.trim().isEmpty()) {
             return ResponseEntity.badRequest().body(createErrorResponse("用户名不能为空"));
         }
-
         if (password == null || password.trim().isEmpty()) {
             return ResponseEntity.badRequest().body(createErrorResponse("密码不能为空"));
         }
 
         try {
-            // 创建认证令牌
-            UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(account.trim(),
-                    password);
-
-            // 尝试认证
+            UsernamePasswordAuthenticationToken authToken =
+                    new UsernamePasswordAuthenticationToken(account.trim(), password);
             Authentication authentication = authenticationManager.authenticate(authToken);
-
-            // 认证成功，设置安全上下文
             SecurityContextHolder.getContext().setAuthentication(authentication);
 
-            // 获取用户信息
             User user = (User) authentication.getPrincipal();
-
-            // 注释掉Session相关代码，使用纯JWT认证
-            // 生成会话ID
-            // String sessionId = UUID.randomUUID().toString();
-
-            // 存储到Redis Session
-            // redisSessionService.storeSession(sessionId, user);
-
-            // 设置会话Cookie
-            // Cookie sessionCookie = new Cookie("session", sessionId);
-            // sessionCookie.setHttpOnly(true);
-            // sessionCookie.setPath("/");
-            // sessionCookie.setMaxAge(sessionTimeoutSeconds);
-            // response.addCookie(sessionCookie);
-
-            // 生成JWT Token
             String jwtToken = jwtUtil.generateToken(user.getId(), user.getName());
 
-            // 全 JWT 模式：不再设置 Cookie，仅返回 Token
-            // Cookie jwtCookie = new Cookie("jwt_token", jwtToken);
-            // jwtCookie.setHttpOnly(true);
-            // jwtCookie.setPath("/");
-            // long expiresInSec = Math.max(0L,
-            // (jwtUtil.getExpirationDateFromToken(jwtToken).getTime() -
-            // System.currentTimeMillis()) / 1000);
-            // jwtCookie.setMaxAge((int) Math.min(Integer.MAX_VALUE, expiresInSec));
-            // response.addCookie(jwtCookie);
-
-            // 返回成功响应
             Map<String, Object> responseMap = new HashMap<>();
             responseMap.put("success", true);
             responseMap.put("user", user);
             responseMap.put("message", "登录成功");
-            // responseMap.put("sessionId", sessionId); // 注释掉Session ID
-            responseMap.put("token", jwtToken); // 添加JWT Token
-
+            responseMap.put("token", jwtToken);
             return ResponseEntity.ok(responseMap);
-
         } catch (AuthenticationException e) {
             log.warn("登录失败: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
@@ -150,29 +111,38 @@ public class LoginController {
         }
     }
 
-    /**
-     * API登出端点，用于处理前端AJAX登出请求
-     */
     @PostMapping("/logout")
-    @Operation(summary = "登出状态", description = "切换为登出状态")
+    @Operation(summary = "登出状态", description = "吊销当前 JWT 并清理 OAuth2 Cookie")
     public ResponseEntity<Map<String, Object>> apiLogout(HttpServletRequest request, HttpServletResponse response) {
         Map<String, Object> responseMap = new HashMap<>();
-
         try {
-            // 清除安全上下文
+            String token = extractToken(request);
+            if (StringUtils.hasText(token) && jwtUtil.validateToken(token) && stringRedisTemplate != null) {
+                try {
+                    String jti = jwtUtil.getJtiFromToken(token);
+                    long remainingMs = jwtUtil.getRemainingMillis(token);
+                    if (StringUtils.hasText(jti) && remainingMs > 0) {
+                        stringRedisTemplate.opsForValue().set(
+                                "hive:jwt:blacklist:" + jti, "1", Duration.ofMillis(remainingMs));
+                    }
+                } catch (Exception e) {
+                    log.debug("写入 JWT 黑名单失败: {}", e.getMessage());
+                }
+            }
+
+            ResponseCookie clearCookie = ResponseCookie.from("jwt_token", "")
+                    .httpOnly(true)
+                    .secure(cookieSecure || request.isSecure())
+                    .sameSite("Lax")
+                    .path("/")
+                    .maxAge(0)
+                    .build();
+            response.addHeader(HttpHeaders.SET_COOKIE, clearCookie.toString());
+
             SecurityContextHolder.clearContext();
-
-            // 全 JWT 模式：前端自行清除 Token，后端无需清除 Cookie
-            // Cookie jwtCookie = new Cookie("jwt_token", "");
-            // jwtCookie.setPath("/");
-            // jwtCookie.setMaxAge(0);
-            // response.addCookie(jwtCookie);
-
             responseMap.put("success", true);
             responseMap.put("message", "登出成功");
-
             return ResponseEntity.ok(responseMap);
-
         } catch (Exception e) {
             log.error("登出过程中发生错误", e);
             responseMap.put("success", false);
@@ -181,9 +151,21 @@ public class LoginController {
         }
     }
 
-    /**
-     * 创建错误响应
-     */
+    private String extractToken(HttpServletRequest request) {
+        String bearer = request.getHeader("Authorization");
+        if (StringUtils.hasText(bearer) && bearer.startsWith("Bearer ")) {
+            return bearer.substring(7);
+        }
+        if (request.getCookies() != null) {
+            for (Cookie cookie : request.getCookies()) {
+                if ("jwt_token".equals(cookie.getName())) {
+                    return cookie.getValue();
+                }
+            }
+        }
+        return null;
+    }
+
     private Map<String, Object> createErrorResponse(String message) {
         Map<String, Object> response = new HashMap<>();
         response.put("success", false);

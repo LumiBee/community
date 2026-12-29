@@ -1,20 +1,28 @@
 package com.lumibee.hive.model;
 
-import com.baomidou.mybatisplus.annotation.FieldFill;
 import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
 import java.time.LocalDateTime;
 
 @Data
-public class ArticleComments {
+@TableName("rag_entity_stats")
+public class RagEntityStats {
+
     @TableId(type = IdType.AUTO)
     private Long id;
-    private Long commentId;
+
     private Long userId;
 
-    @TableField(fill = FieldFill.INSERT)
-    private LocalDateTime gmtCreate;
+    private String docType;
+
+    private String entity;
+
+    private Integer docFreq;
+
+    private Integer totalDocs;
+
+    private LocalDateTime gmtModified;
 }

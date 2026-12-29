@@ -24,5 +24,11 @@ public class RagFeedback {
 
     private String comment;
 
+    private String queryText;
+
+    private String answerExcerpt;
+
+    private String citationsJson;
+
     private LocalDateTime gmtCreate;
 }

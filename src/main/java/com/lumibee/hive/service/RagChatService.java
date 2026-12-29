@@ -184,6 +184,9 @@ public class RagChatService {
         HybridRagRetriever.RetrievalResult retrieval = null;
         if (articleId != null) {
             retrieval = retrieveArticleCompanion(question, userId, articleId, mode, historyStrings);
+            if (retrieval == null) {
+                return degradedSession(question, mode, "未找到该文章或您无权访问该文章内容。");
+            }
         }
 
         if (retrieval == null) {

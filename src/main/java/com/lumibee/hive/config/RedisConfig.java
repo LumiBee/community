@@ -31,6 +31,7 @@ import com.fasterxml.jackson.databind.module.SimpleModule;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.lumibee.hive.cache.TwoLevelCacheManager;
+import org.springframework.data.redis.cache.RedisCacheWriter;
 
 /**
  * Redis 与多级缓存配置类：
@@ -86,7 +87,7 @@ public class RedisConfig {
                 .serializeKeysWith(RedisSerializationContext.SerializationPair.fromSerializer(stringSerializer))
                 .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(jsonSerializer));
 
-        return RedisCacheManager.builder(factory)
+        return RedisCacheManager.builder(new JitteredRedisCacheWriter(RedisCacheWriter.nonLockingRedisCacheWriter(factory)))
                 .cacheDefaults(defaultConfig)
                 .withCacheConfiguration("articles::detail",
                         createCacheConfig(Duration.ofHours(2), stringSerializer, jsonSerializer))
@@ -96,8 +97,10 @@ public class RedisConfig {
                         createCacheConfig(Duration.ofHours(1), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("articles::list::tag",
                         createCacheConfig(Duration.ofMinutes(45), stringSerializer, jsonSerializer))
-                .withCacheConfiguration("articles::list::user",
+                .withCacheConfiguration("articles::list::user::published",
                         createCacheConfig(Duration.ofMinutes(15), stringSerializer, jsonSerializer))
+                .withCacheConfiguration("articles::list::user::draft",
+                        createCacheConfig(Duration.ofMinutes(10), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("articles::list::search",
                         createCacheConfig(Duration.ofMinutes(5), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("articles::list::popular",
@@ -114,6 +117,10 @@ public class RedisConfig {
                         createCacheConfig(Duration.ofHours(1), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("tags::list::all",
                         createCacheConfig(Duration.ofHours(2), stringSerializer, jsonSerializer))
+                .withCacheConfiguration("tags::list::article",
+                        createCacheConfig(Duration.ofHours(1), stringSerializer, jsonSerializer))
+                .withCacheConfiguration("tags::detail",
+                        createCacheConfig(Duration.ofHours(1), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("tags::list::popular",
                         createCacheConfig(Duration.ofHours(2), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("favorites::detail",
@@ -146,24 +153,15 @@ public class RedisConfig {
 
     private RedisCacheConfiguration createCacheConfig(
             Duration ttl, StringRedisSerializer stringSerializer, Jackson2JsonRedisSerializer<Object> jsonSerializer) {
-        Duration randomTtl = addRandomOffset(ttl);
-
         return RedisCacheConfiguration.defaultCacheConfig()
-                .entryTtl(randomTtl)
+                .entryTtl(ttl)
                 .prefixCacheNameWith("hive::")
                 .serializeKeysWith(RedisSerializationContext.SerializationPair.fromSerializer(stringSerializer))
                 .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(jsonSerializer));
     }
 
-    private Duration addRandomOffset(Duration baseTtl) {
-        long baseSeconds = baseTtl.getSeconds();
-        double offset = (Math.random() - 0.5) * 0.2;
-        long randomSeconds = (long) (baseSeconds * (1 + offset));
-        return Duration.ofSeconds(Math.max(randomSeconds, 60));
-    }
-
     public String getCacheStatistics() {
-        return String.format("缓存配置统计: 共配置了%d个二级缓存(L1 Caffeine + L2 Redis)，默认TTL: 1小时，随机偏移: ±10%%", 18);
+        return String.format("缓存配置统计: 共配置了%d个二级缓存(L1 Caffeine + L2 Redis)，默认TTL: 1小时，动态随机抖动: ±15%%", 21);
     }
 
     private Jackson2JsonRedisSerializer<Object> createJsonSerializer() {

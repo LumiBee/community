@@ -69,9 +69,22 @@ public class RedisCounterService {
      * @return 计数器值，如果key不存在返回null
      */
     public int getCount(String key) {
+        Integer value = getCountOrNull(key);
+        return value != null ? value : 0;
+    }
+
+    public Integer getCountOrNull(String key) {
         String redisKey = COUNTER_PREFIX + key;
         Object value = redisTemplate.opsForValue().get(redisKey);
-        return value != null ? Integer.parseInt(value.toString()) : 0;
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(value.toString());
+        } catch (NumberFormatException e) {
+            log.warn("Invalid counter value for key {}: {}", redisKey, value);
+            return null;
+        }
     }
 
     /**
@@ -127,12 +140,10 @@ public class RedisCounterService {
                 ? article.getViewCount()
                 : 0;
 
-        // 回填到Redis
-        redisTemplate.opsForValue().set(redisKey, dbViewCount);
-        log.debug("从数据库加载文章浏览量并回填Redis: articleId={}, viewCount={}",
-                articleId, dbViewCount);
-
-        return dbViewCount;
+        // 原子回填避免覆盖并发写入的新计数
+        redisTemplate.opsForValue().setIfAbsent(redisKey, dbViewCount);
+        Object current = redisTemplate.opsForValue().get(redisKey);
+        return current != null ? Integer.parseInt(current.toString()) : dbViewCount;
     }
 
     /**

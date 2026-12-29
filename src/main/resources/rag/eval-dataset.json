@@ -1,354 +1,66 @@
 [
-  {
-    "id": "q01",
-    "category": "exact_term",
-    "question": "RestartClassLoader 导致的 ClassCastException 异常该如何排查和解决？",
-    "expectedSources": ["Spring Boot DevTools 类加载器问题.md", "Spring Boot DevTools 类加载器问题"],
-    "expectedKeywords": ["RestartClassLoader", "ClassCastException"],
-    "answerable": true
-  },
-  {
-    "id": "q02",
-    "category": "exact_term",
-    "question": "SSE 流式响应出现 Response Already Committed 和 AuthorizationDeniedException 报错的原因是什么？",
-    "expectedSources": ["SS6 和 SSE 引发的问题md.md", "Spring Security + SSE 流式输出引发的 \"Response Already Committed\""],
-    "expectedKeywords": ["SseEmitter", "AuthorizationDeniedException", "already been committed"],
-    "answerable": true
-  },
-  {
-    "id": "q03",
-    "category": "exact_term",
-    "question": "项目中 @DistributedLock 注解在 publishArticle 上是怎么配置 Redisson 锁参数的？",
-    "expectedSources": ["分布式锁使用指南.md", "分布式锁使用指南"],
-    "expectedKeywords": ["@DistributedLock", "Redisson", "publishArticle"],
-    "answerable": true
-  },
-  {
-    "id": "q04",
-    "category": "exact_term",
-    "question": "Elasticsearch 前缀搜索功能中的 match_bool_prefix 策略是如何实现的？",
-    "expectedSources": ["search-implementation-guide.md", "Spring Boot + Elasticsearch 搜索功能实现指南"],
-    "expectedKeywords": ["match_bool_prefix", "Elasticsearch"],
-    "answerable": true
-  },
-  {
-    "id": "q05",
-    "category": "exact_term",
-    "question": "Elasticsearch boosting 查询里 negative_boost 参数有什么作用？",
-    "expectedSources": ["Elasticsearch 相关性控制的艺术.md", "Elasticsearch 相关性控制的艺术"],
-    "expectedKeywords": ["boosting", "negative_boost"],
-    "answerable": true
-  },
-  {
-    "id": "q06",
-    "category": "exact_term",
-    "question": "Spring Boot 3.x 将 RestHighLevelClient 替换成了什么 Elasticsearch 客户端？",
-    "expectedSources": ["elasticsearch-spring-boot-3-fix.md", "Spring Boot 3.4.5 + Elasticsearch 配置问题分析及解决方案"],
-    "expectedKeywords": ["RestHighLevelClient", "ElasticsearchClient"],
-    "answerable": true
-  },
-  {
-    "id": "q07",
-    "category": "exact_term",
-    "question": "SpringDoc OpenAPI 3 在 Spring Boot 3.x 中需要引入哪个 Maven 依赖？",
-    "expectedSources": ["SpringDoc（OpenAPI 3）核心注解实战.md", "SpringDoc（OpenAPI 3）核心注解实战"],
-    "expectedKeywords": ["springdoc-openapi-starter-webmvc-ui"],
-    "answerable": true
-  },
-  {
-    "id": "q08",
-    "category": "semantic_paraphrase",
-    "question": "为什么创建完收藏夹后前端页面不马上显示，非得手动刷新浏览器才会出现？",
-    "expectedSources": ["深入理解\"竞态条件\".md", "竞态条件"],
-    "expectedKeywords": ["竞态条件", "收藏夹"],
-    "answerable": true
-  },
-  {
-    "id": "q09",
-    "category": "semantic_paraphrase",
-    "question": "怎么按照不同业务数据的新鲜度要求设置差异化过期时间，防止首页列表一直展示老数据？",
-    "expectedSources": ["自动清理缓存设计.md", "自动缓存清理设计"],
-    "expectedKeywords": ["TTL", "2小时", "30分钟"],
-    "answerable": true
-  },
-  {
-    "id": "q10",
-    "category": "semantic_paraphrase",
-    "question": "前后端分离时如果协议、域名或端口不一致被浏览器拦截，底层的安全约束机制是什么？",
-    "expectedSources": ["CORS 初步理解学习.md", "CORS 初步理解学习"],
-    "expectedKeywords": ["同源策略", "CORS"],
-    "answerable": true
-  },
-  {
-    "id": "q11",
-    "category": "semantic_paraphrase",
-    "question": "大模型应用里怎样绕开默认内存存储，实现一个能把历史聊天记录落盘保存的记忆组件？",
-    "expectedSources": ["Spring AI 指南：如何自主构造 ChatMemory.md", "Spring AI 指南：如何自主构造 ChatMemory"],
-    "expectedKeywords": ["ChatMemory", "持久化"],
-    "answerable": true
-  },
-  {
-    "id": "q12",
-    "category": "semantic_paraphrase",
-    "question": "传统安全组防火墙和专门拦截 HTTP 应用层攻击的防护设备之间最本质的区别是什么？",
-    "expectedSources": ["WAF 入门扫盲.md", "WAF 入门扫盲"],
-    "expectedKeywords": ["WAF", "应用层"],
-    "answerable": true
-  },
-  {
-    "id": "q13",
-    "category": "semantic_paraphrase",
-    "question": "高并发系统里为什么会出现老旧接口和新增接口参数形态打架，如何靠中间转换层兼容？",
-    "expectedSources": ["拯救不兼容的老代码：适配器模式.md", "拯救不兼容的老代码：适配器模式"],
-    "expectedKeywords": ["适配器模式", "接口"],
-    "answerable": true
-  },
-  {
-    "id": "q14",
-    "category": "architecture_concept",
-    "question": "JWT 无状态认证与传统 Session-Cookie 认证相比有什么区别和核心优势？",
-    "expectedSources": ["JWT 核心概念.md", "JWT 核心概念", "JWT.md"],
-    "expectedKeywords": ["JWT", "无状态", "Session"],
-    "answerable": true
-  },
-  {
-    "id": "q15",
-    "category": "architecture_concept",
-    "question": "Redis 哨兵模式是如何判断节点下线并完成主从故障切换的？",
-    "expectedSources": ["Redis10_哨兵模式.md", "Redis哨兵"],
-    "expectedKeywords": ["哨兵", "主", "下线"],
-    "answerable": true
-  },
-  {
-    "id": "q16",
-    "category": "architecture_concept",
-    "question": "Redis 持久化机制中 RDB 和 AOF 各有什么特点和适用场景？",
-    "expectedSources": ["Redis08_持久化.md", "持久化"],
-    "expectedKeywords": ["RDB", "AOF"],
-    "answerable": true
-  },
-  {
-    "id": "q17",
-    "category": "architecture_concept",
-    "question": "Redis 主从复制的同步流程和原理是怎样的？",
-    "expectedSources": ["Redis09_深入理解主从复制.md", "主从复制"],
-    "expectedKeywords": ["主从复制", "Redis"],
-    "answerable": true
-  },
-  {
-    "id": "q18",
-    "category": "architecture_concept",
-    "question": "Redis 集群模式是如何进行数据分片和槽位管理的？",
-    "expectedSources": ["Redis11_集群模式.md", "Redis集群"],
-    "expectedKeywords": ["集群", "槽"],
-    "answerable": true
-  },
-  {
-    "id": "q19",
-    "category": "architecture_concept",
-    "question": "Elasticsearch 向量检索的基本原理以及稠密向量如何建立索引？",
-    "expectedSources": ["向量检索学习指南.md", "Elasticsearch 向量检索深入学习"],
-    "expectedKeywords": ["向量", "Elasticsearch"],
-    "answerable": true
-  },
-  {
-    "id": "q20",
-    "category": "architecture_concept",
-    "question": "Spring Security 是如何通过过滤器链实现身份验证和权限控制的？",
-    "expectedSources": ["Spring Security实战-构建安全的Web应用.md", "Spring Security实战-构建安全的Web应用"],
-    "expectedKeywords": ["Spring Security", "过滤器"],
-    "answerable": true
-  },
-  {
-    "id": "q21",
-    "category": "architecture_concept",
-    "question": "Docker 容器技术相比传统虚拟机如何解决环境依赖和资源开销问题？",
-    "expectedSources": ["Docker 入门指南.md", "Docker 入门指南"],
-    "expectedKeywords": ["Docker", "虚拟机"],
-    "answerable": true
-  },
-  {
-    "id": "q22",
-    "category": "project_practice",
-    "question": "Spring AOP 底层是如何运用代理模式在不修改业务源码的情况下增强方法的？",
-    "expectedSources": ["Spring AOP 的灵魂：代理模式.md", "Spring AOP 的灵魂：代理模式"],
-    "expectedKeywords": ["代理模式", "AOP"],
-    "answerable": true
-  },
-  {
-    "id": "q23",
-    "category": "project_practice",
-    "question": "Spring Boot 配置多数据源时为什么需要排除或手动控制 DataSourceAutoConfiguration？",
-    "expectedSources": ["Spring Boot 多数据源配置.md", "Spring Boot 多数据源配置指南：从自动配置到手动掌控"],
-    "expectedKeywords": ["DataSourceAutoConfiguration", "多数据源"],
-    "answerable": true
-  },
-  {
-    "id": "q24",
-    "category": "project_practice",
-    "question": "Java 序列化与反序列化中 Jackson 处理对象转换有哪些常见问题和解决方案？",
-    "expectedSources": ["Java_序列化与反序列化完全指南.md", "Java 序列化与反序列化完全指南：从基础到实战"],
-    "expectedKeywords": ["序列化", "Jackson"],
-    "answerable": true
-  },
-  {
-    "id": "q25",
-    "category": "project_practice",
-    "question": "MyBatis-Plus 相比原生 MyBatis 提供了哪些无侵入的增强特性？",
-    "expectedSources": ["MyBatis-plus.md", "MyBatis-plus"],
-    "expectedKeywords": ["MyBatis-Plus", "CRUD"],
-    "answerable": true
-  },
-  {
-    "id": "q26",
-    "category": "out_of_domain",
-    "question": "Kubernetes HPA 如何依据 GPU 利用率自定义指标进行 Pod 自动扩缩容？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q27",
-    "category": "out_of_domain",
-    "question": "Rust 语言中 Pin 与 Unpin 在自引用异步 Future 里的内存安全原理是什么？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q28",
-    "category": "out_of_domain",
-    "question": "PyTorch DistributedDataParallel 在多机训练中 Ring-AllReduce 梯度聚合怎么分段通信？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q29",
-    "category": "multi_hop",
-    "question": "在博客系统高并发发布和读取场景中，Redisson 分布式锁和 Redis 分级 TTL 缓存清理是如何配合保障一致性的？",
-    "expectedSources": ["分布式锁使用指南.md", "分布式锁使用指南", "自动清理缓存设计.md", "自动缓存清理设计"],
-    "expectedKeywords": ["Redisson", "TTL", "缓存"],
-    "answerable": true
-  },
-  {
-    "id": "q30",
-    "category": "multi_hop",
-    "question": "结合前后端分离的 CORS 约束与 JWT 无状态认证机制，请求在 Spring Security 过滤器链中是如何被鉴权放行的？",
-    "expectedSources": ["CORS 初步理解学习.md", "CORS 初步理解学习", "JWT 核心概念.md", "JWT 核心概念", "Spring Security实战-构建安全的Web应用.md", "Spring Security实战-构建安全的Web应用"],
-    "expectedKeywords": ["CORS", "JWT", "过滤器"],
-    "answerable": true
-  },
-  {
-    "id": "q31",
-    "category": "multi_hop",
-    "question": "Spring Boot 3.x 升级到 ElasticsearchClient 后，系统是如何结合向量检索与 boosting 相关性控制提升搜索精度的？",
-    "expectedSources": ["elasticsearch-spring-boot-3-fix.md", "Spring Boot 3.4.5 + Elasticsearch 配置问题分析及解决方案", "向量检索学习指南.md", "Elasticsearch 向量检索深入学习", "Elasticsearch 相关性控制的艺术.md", "Elasticsearch 相关性控制的艺术"],
-    "expectedKeywords": ["ElasticsearchClient", "向量", "boosting"],
-    "answerable": true
-  },
-  {
-    "id": "q32",
-    "category": "multi_hop",
-    "question": "在 SSE 流式问答场景下，Spring Security 异步派发授权异常和 Redis 哨兵故障切换分别会对线上可用性造成什么影响？",
-    "expectedSources": ["SS6 和 SSE 引发的问题md.md", "Spring Security + SSE 流式输出引发的 \"Response Already Committed\"", "Redis10_哨兵模式.md", "Redis哨兵"],
-    "expectedKeywords": ["SseEmitter", "哨兵"],
-    "answerable": true
-  },
-  {
-    "id": "q33",
-    "category": "negative_trap",
-    "question": "RedisBloom 模块中的 Cuckoo Filter（布谷鸟过滤器）在删除元素时指纹哈希冲突如何实现重定位？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q34",
-    "category": "negative_trap",
-    "question": "Docker Swarm 集群内置的 Raft 共识算法中 Manager 节点日志快照压缩周期参数如何调优？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q35",
-    "category": "negative_trap",
-    "question": "Spring WebFlux Reactor Netty 在 Epoll 边缘触发模式下 Zero-Copy sendfile 零拷贝底层源码怎么实现？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q36",
-    "category": "negative_trap",
-    "question": "MySQL InnoDB 8.0 Undo Log 历史列表长度超过 100 万时 Purge 线程并行度动态自适应算法是什么？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q37",
-    "category": "exact_term",
-    "question": "MQTT QoS 1 如何通过 PUBACK 报文保证投递，Broker 又如何依据 1.5 倍 KeepAlive 超时判定设备掉线？",
-    "expectedSources": ["MQTT物联网通信协议与心跳重连实战.md"],
-    "expectedKeywords": ["PUBACK", "KeepAlive", "1.5"],
-    "answerable": true
-  },
-  {
-    "id": "q38",
-    "category": "exact_term",
-    "question": "STM32 通过 Modbus-RTU RS485 读取保持寄存器时使用哪个功能码，并如何计算 CRC16 校验码？",
-    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md"],
-    "expectedKeywords": ["0x03", "CRC16", "0xA001"],
-    "answerable": true
-  },
-  {
-    "id": "q39",
-    "category": "semantic_paraphrase",
-    "question": "野外电池供电的物联网终端怎样关闭 CPU 和射频并依靠定时唤醒将待机电流降到微安级别？",
-    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md"],
-    "expectedKeywords": ["Deep-Sleep", "RTC", "μA"],
-    "answerable": true
-  },
-  {
-    "id": "q40",
-    "category": "architecture_concept",
-    "question": "CoAP 与 MQTT 在传输层协议和通信模型上有什么核心差异，各自适用于哪些物联网场景？",
-    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md"],
-    "expectedKeywords": ["UDP", "TCP", "请求/响应", "发布/订阅"],
-    "answerable": true
-  },
-  {
-    "id": "q41",
-    "category": "project_practice",
-    "question": "弱网环境下如何结合带随机抖动的指数退避断线重连和遗嘱消息（LWT）实现设备状态同步？",
-    "expectedSources": ["MQTT物联网通信协议与心跳重连实战.md"],
-    "expectedKeywords": ["指数退避", "遗嘱消息", "LWT"],
-    "answerable": true
-  },
-  {
-    "id": "q42",
-    "category": "multi_hop",
-    "question": "在边缘计算网关场景下，STM32 传感器采集、断网本地队列缓存与 MQTT 断线重连是如何协同防止弱网丢数的？",
-    "expectedSources": ["ESP32与STM32低功耗边缘网关数据采集设计.md", "MQTT物联网通信协议与心跳重连实战.md"],
-    "expectedKeywords": ["Modbus-RTU", "缓存", "PUBACK"],
-    "answerable": true
-  },
-  {
-    "id": "q43",
-    "category": "out_of_domain",
-    "question": "5G NR 毫米波 Massive MIMO 混合波束赋形中的信道互易性校准矩阵该如何数学推导？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  },
-  {
-    "id": "q44",
-    "category": "negative_trap",
-    "question": "ZigBee 3.0 Green Power 无源设备在 BDB 组网阶段 TCLK 密钥协商帧的具体字节偏移量是多少？",
-    "expectedSources": [],
-    "expectedKeywords": [],
-    "answerable": false
-  }
+  {"id":"q01","category":"exact_term","domain":"iot","question":"Modbus-RTU 从站返回异常码 0x02 表示什么，通常如何核对请求帧？","expectedSources":["Modbus-RTU与RS-485总线排障手册.md"],"expectedKeywords":["非法数据地址","0x02","偏移"],"referenceKeyPoints":["非法数据地址","起始地址","读取长度","0 基与 1 基偏移"],"answerable":true},
+  {"id":"q02","category":"exact_term","domain":"iot","question":"RS-485 采集端发送时在 TXE 中断拉低 DE 引脚会引发什么故障，应改用哪个中断标志？","expectedSources":["Modbus-RTU与RS-485总线排障手册.md"],"expectedKeywords":["TC","CRC-16","DE"],"referenceKeyPoints":["TC","发送完成","截断","CRC-16"],"answerable":true},
+  {"id":"q03","category":"exact_term","domain":"iot","question":"Modbus-RTU 的 CRC-16 校验使用什么多项式和初始值，高低字节顺序如何排列？","expectedSources":["Modbus-RTU与RS-485总线排障手册.md"],"expectedKeywords":["0xA001","0xFFFF","低字节在前"],"answerable":true},
+  {"id":"q04","category":"exact_term","domain":"iot","question":"CoAP 固定头部中 TKL 位域占用几位，合法取值范围是多少？","expectedSources":["CoAP与DTLS低功耗通信协议指南.md"],"expectedKeywords":["4 bit","0~8","Token"],"answerable":true},
+  {"id":"q05","category":"exact_term","domain":"iot","question":"CoAP CON 报文的 ACK_TIMEOUT、MAX_RETRANSMIT 默认值分别是多少，累计退避最长多久？","expectedSources":["CoAP与DTLS低功耗通信协议指南.md"],"expectedKeywords":["2s","4","93s"],"answerable":true},
+  {"id":"q06","category":"exact_term","domain":"iot","question":"RFC 9146 Connection ID 在 NB-IoT 场景的 DTLS 1.2 中解决什么痛点？","expectedSources":["CoAP与DTLS低功耗通信协议指南.md"],"expectedKeywords":["IP/端口漂移","基站切换","DTLS"],"answerable":true},
+  {"id":"q07","category":"exact_term","domain":"iot","question":"SHT3x 传感器 ADDR 引脚分别接地和接 VDD 时对应的 I2C 从机地址是什么？","expectedSources":["SHT3x与MAX485硬件电路及驱动排障.md"],"expectedKeywords":["0x44","0x45","I2C"],"answerable":true},
+  {"id":"q08","category":"exact_term","domain":"iot","question":"SHT3x 原始温湿度数据附带的 CRC-8 多项式和初值是多少？","expectedSources":["SHT3x与MAX485硬件电路及驱动排障.md"],"expectedKeywords":["0x31","0xFF","CRC-8"],"answerable":true},
+  {"id":"q09","category":"exact_term","domain":"iot","question":"MAX485 总线防浪涌推荐在 A/B 端并联什么型号的 TVS 二极管？","expectedSources":["SHT3x与MAX485硬件电路及驱动排障.md"],"expectedKeywords":["SMBJ6.5CA","10Ω"],"answerable":true},
+  {"id":"q10","category":"exact_term","domain":"iot","question":"STM32H7 开启 D-Cache 后使用 HAL_UARTEx_ReceiveToIdle_DMA 需要做哪两项处理？","expectedSources":["STM32_UART_DMA与独立看门狗实践.md"],"expectedKeywords":["32 字节","SCB_InvalidateDCache_by_Addr"],"answerable":true},
+  {"id":"q11","category":"exact_term","domain":"iot","question":"STM32 上电后通过哪个寄存器标志区分独立看门狗复位与欠压复位？","expectedSources":["STM32_UART_DMA与独立看门狗实践.md"],"expectedKeywords":["RCC_CSR","IWDGRSTF","BORRSTF"],"answerable":true},
+  {"id":"q12","category":"exact_term","domain":"iot","question":"STM32 IWDG 预分频设为 256 且 LSI=32kHz 时，最大超时时间是多少？","expectedSources":["STM32_UART_DMA与独立看门狗实践.md"],"expectedKeywords":["32.76s","4095"],"answerable":true},
+  {"id":"q13","category":"exact_term","domain":"iot","question":"FreeRTOS 中检测任务栈水位低于多少字需要扩容，使用哪个 API 查询？","expectedSources":["FreeRTOS任务调度与栈溢出诊断.md"],"expectedKeywords":["uxTaskGetStackHighWaterMark","128"],"answerable":true},
+  {"id":"q14","category":"exact_term","domain":"iot","question":"FreeRTOS 启用 configCHECK_FOR_STACK_OVERFLOW=2 后溢出触发哪个钩子函数？","expectedSources":["FreeRTOS任务调度与栈溢出诊断.md"],"expectedKeywords":["vApplicationStackOverflowHook","StackOverflow"],"answerable":true},
+  {"id":"q15","category":"exact_term","domain":"iot","question":"LoRaWAN Class A 终端的两个下行接收窗口 RX1 和 RX2 分别在何时打开？","expectedSources":["LoRaWAN入网机制与ADR速率自适应.md"],"expectedKeywords":["1s","2s","RX1","RX2"],"answerable":true},
+  {"id":"q16","category":"exact_term","domain":"iot","question":"BLE 5.3 默认 ATT MTU 与开启 DLE 协商后的最大单包有效载荷各是多少字节？","expectedSources":["BLE5.3_GATT服务与MTU吞吐优化.md"],"expectedKeywords":["23","247","244"],"answerable":true},
+  {"id":"q17","category":"exact_term","domain":"iot","question":"BLE Supervision Timeout 必须满足怎样的连接间隔与延迟不等式约束？","expectedSources":["BLE5.3_GATT服务与MTU吞吐优化.md"],"expectedKeywords":["1 + Latency","Interval"],"answerable":true},
+  {"id":"q18","category":"exact_term","domain":"iot","question":"MQTT Broker 依据 KeepAlive 参数的几倍超时时间判定设备离线并发送遗嘱消息？","expectedSources":["MQTT物联网通信协议与心跳重连实战.md"],"expectedKeywords":["1.5","KeepAlive","LWT"],"answerable":true},
+  {"id":"q19","category":"exact_term","domain":"iot","question":"MQTT QoS 1 依赖哪一个控制报文确认到达以实现至少一次投递？","expectedSources":["MQTT物联网通信协议与心跳重连实战.md"],"expectedKeywords":["PUBACK","QoS 1"],"answerable":true},
+  {"id":"q20","category":"semantic_paraphrase","domain":"iot","question":"现场串口传感器经常出现尾字节残缺和校验报错，可能是什么时序或接线原因？","expectedSources":["Modbus-RTU与RS-485总线排障手册.md"],"expectedKeywords":["120Ω","DE/RE","A/B"],"answerable":true},
+  {"id":"q21","category":"semantic_paraphrase","domain":"iot","question":"受限设备发送大体积固件快照时怕被 UDP 分片丢包，协议层面怎么拆包？","expectedSources":["CoAP与DTLS低功耗通信协议指南.md"],"expectedKeywords":["Block-wise","64~512","MTU"],"answerable":true},
+  {"id":"q22","category":"semantic_paraphrase","domain":"iot","question":"温湿度模块读数偶尔飙升到近一百度，硬件供电和软件过滤怎么一起治理？","expectedSources":["SHT3x与MAX485硬件电路及驱动排障.md"],"expectedKeywords":["去耦电容","中位值","CRC-8"],"answerable":true},
+  {"id":"q23","category":"semantic_paraphrase","domain":"iot","question":"串行口遇到高频电磁干扰报溢出错误后不再收数，固件回调该如何自愈？","expectedSources":["STM32_UART_DMA与独立看门狗实践.md"],"expectedKeywords":["ORE","FE","DMA"],"answerable":true},
+  {"id":"q24","category":"semantic_paraphrase","domain":"iot","question":"低优先级任务占着总线锁导致高优先级采集任务被拖慢，应该换用哪种同步原语？","expectedSources":["FreeRTOS任务调度与栈溢出诊断.md"],"expectedKeywords":["优先级继承","xSemaphoreCreateMutex"],"answerable":true},
+  {"id":"q25","category":"semantic_paraphrase","domain":"iot","question":"远距离无线节点电池掉电极快，调整哪个射频参数最直接缩短发包空中时长？","expectedSources":["LoRaWAN入网机制与ADR速率自适应.md"],"expectedKeywords":["SF","空中时间","ADR"],"answerable":true},
+  {"id":"q26","category":"semantic_paraphrase","domain":"iot","question":"手机配网时老是被系统踢掉连接，提示原因 0x13 与 0x08 分别指向哪一侧问题？","expectedSources":["BLE5.3_GATT服务与MTU吞吐优化.md"],"expectedKeywords":["0x08","0x13","后台回收"],"answerable":true},
+  {"id":"q27","category":"semantic_paraphrase","domain":"iot","question":"野外电池供电终端怎样把空闲待机功耗压到微安量级并定时醒来上报？","expectedSources":["ESP32与STM32低功耗边缘网关数据采集设计.md"],"expectedKeywords":["Deep-Sleep","RTC","μA"],"answerable":true},
+  {"id":"q28","category":"semantic_paraphrase","domain":"iot","question":"大批网关在基站恢复那一秒集体重新握手上云导致服务端过载，该怎么平滑流量？","expectedSources":["边缘网关RingBuffer与重连风暴治理.md"],"expectedKeywords":["指数退避","随机抖动","TLS"],"answerable":true},
+  {"id":"q29","category":"semantic_paraphrase","domain":"iot","question":"弱网下刚恢复连通性时怎么把本地攒下的离线遥测安全补传又不打挂消息服务器？","expectedSources":["边缘网关RingBuffer与重连风暴治理.md"],"expectedKeywords":["RingBuffer","限流批处理","200ms"],"answerable":true},
+  {"id":"q30","category":"semantic_paraphrase","domain":"iot","question":"希望设备掉线后云端还能保留它订阅过的控制指令等重连再补发，会话选项怎么配？","expectedSources":["MQTT物联网通信协议与心跳重连实战.md"],"expectedKeywords":["cleanSession","ClientId"],"answerable":true},
+  {"id":"q31","category":"architecture_concept","domain":"iot","question":"对比 CoAP 与 MQTT 在传输层协议、通信模型与典型物联网场景上的差异。","expectedSources":["ESP32与STM32低功耗边缘网关数据采集设计.md"],"expectedKeywords":["UDP","TCP","请求/响应","发布/订阅"],"answerable":true},
+  {"id":"q32","category":"architecture_concept","domain":"iot","question":"对比 LoRaWAN 的 OTAA 与 ABP 两种入网模式在密钥安全与帧计数器上的差异。","expectedSources":["LoRaWAN入网机制与ADR速率自适应.md"],"expectedKeywords":["NwkSKey","Frame Counter","动态派生"],"answerable":true},
+  {"id":"q33","category":"architecture_concept","domain":"iot","question":"说明 Modbus-RTU 常见异常码 0x01、0x02、0x03、0x04、0x06 的语义与排查方向。","expectedSources":["Modbus-RTU与RS-485总线排障手册.md"],"expectedKeywords":["非法功能码","非法数据地址","从站设备忙"],"answerable":true},
+  {"id":"q34","category":"architecture_concept","domain":"iot","question":"解释 FreeRTOS 任务中 HardFault、StackOverflow 和 HeapExhausted 的典型根因。","expectedSources":["FreeRTOS任务调度与栈溢出诊断.md"],"expectedKeywords":["空指针","栈越界","pvPortMalloc"],"answerable":true},
+  {"id":"q35","category":"architecture_concept","domain":"iot","question":"为什么多任务 MCU 系统中禁止在定时器中断内无条件喂独立看门狗？","expectedSources":["STM32_UART_DMA与独立看门狗实践.md"],"expectedKeywords":["事件组","监控任务","死锁"],"answerable":true},
+  {"id":"q36","category":"architecture_concept","domain":"iot","question":"解释 BLE 配网固件下 Notify 与 Indication/Write With Response 的适用分工。","expectedSources":["BLE5.3_GATT服务与MTU吞吐优化.md"],"expectedKeywords":["Notify","Indication","日志"],"answerable":true},
+  {"id":"q37","category":"project_practice","domain":"iot","question":"ESP32 可用堆内存分别低于 40KB 与 24KB 时应采取哪些分级治理措施？","expectedSources":["边缘网关RingBuffer与重连风暴治理.md"],"expectedKeywords":["40KB","24KB","esp_get_free_heap_size"],"answerable":true},
+  {"id":"q38","category":"project_practice","domain":"iot","question":"SHT3x 高/中/低重复性测量命令及软复位命令偏移和典型耗时分别是多少？","expectedSources":["SHT3x与MAX485硬件电路及驱动排障.md"],"expectedKeywords":["0x2400","0x240B","0x2416","0x30A2"],"answerable":true},
+  {"id":"q39","category":"project_practice","domain":"iot","question":"在串口中断 ISR 中如何安全地向 FreeRTOS 业务任务传递采集数据？","expectedSources":["FreeRTOS任务调度与栈溢出诊断.md"],"expectedKeywords":["xQueueSendFromISR","阻塞","printf"],"answerable":true},
+  {"id":"q40","category":"project_practice","domain":"iot","question":"CoAP 收到 RST 复位帧时应如何理解原因并处理重传队列？","expectedSources":["CoAP与DTLS低功耗通信协议指南.md"],"expectedKeywords":["RST","Message ID","重传队列"],"answerable":true},
+  {"id":"q41","category":"multi_hop","domain":"iot","question":"在工业电机旁使用 STM32 通过 RS-485/MAX485 采集 SHT3x 或 Modbus 从站时，如何协同处理物理层抗干扰与 UART DMA 错误恢复？","evidenceGroups":[{"groupId":"modbus","aliases":["Modbus-RTU与RS-485总线排障手册.md"]},{"groupId":"hw","aliases":["SHT3x与MAX485硬件电路及驱动排障.md"]},{"groupId":"stm32","aliases":["STM32_UART_DMA与独立看门狗实践.md"]}],"expectedKeywords":["SMBJ6.5CA","120Ω","ORE","DMA"],"answerable":true},
+  {"id":"q42","category":"multi_hop","domain":"iot","question":"边缘计算网关如何结合 STM32 采集缓冲、RingBuffer 离线队列与 MQTT 指数退避重连保障弱网不丢数据？","evidenceGroups":[{"groupId":"edge","aliases":["边缘网关RingBuffer与重连风暴治理.md"]},{"groupId":"mqtt","aliases":["MQTT物联网通信协议与心跳重连实战.md"]},{"groupId":"esp","aliases":["ESP32与STM32低功耗边缘网关数据采集设计.md"]}],"expectedKeywords":["RingBuffer","指数退避","PUBACK"],"answerable":true},
+  {"id":"q43","category":"multi_hop","domain":"iot","question":"当物联网节点通过 MQTT 上报温度异常飙升至 98℃ 且堆内存骤降时，如何结合 SHT3x 传感器校验与 ESP32 堆监控协同排查？","evidenceGroups":[{"groupId":"hw","aliases":["SHT3x与MAX485硬件电路及驱动排障.md"]},{"groupId":"edge","aliases":["边缘网关RingBuffer与重连风暴治理.md"]}],"expectedKeywords":["CRC-8","40KB","24KB"],"answerable":true},
+  {"id":"q44","category":"multi_hop","domain":"iot","question":"分析 NB-IoT 场景下 CoAP DTLS 连接漂移与 MQTT 蜂窝心跳保活设计上的协同防护策略。","evidenceGroups":[{"groupId":"coap","aliases":["CoAP与DTLS低功耗通信协议指南.md"]},{"groupId":"mqtt","aliases":["MQTT物联网通信协议与心跳重连实战.md"]}],"expectedKeywords":["Connection ID","KeepAlive","1.5"],"answerable":true},
+  {"id":"q45","category":"multi_hop","domain":"iot","question":"STM32 网关上运行 FreeRTOS 采集 Modbus 帧时，如何配合任务栈监控、独立看门狗与 DE/RE 完成中断避免系统死锁或丢帧？","evidenceGroups":[{"groupId":"modbus","aliases":["Modbus-RTU与RS-485总线排障手册.md"]},{"groupId":"stm32","aliases":["STM32_UART_DMA与独立看门狗实践.md"]},{"groupId":"rtos","aliases":["FreeRTOS任务调度与栈溢出诊断.md"]}],"expectedKeywords":["TC","uxTaskGetStackHighWaterMark","IWDG"],"answerable":true},
+  {"id":"q46","category":"multi_hop","domain":"iot","question":"在低功耗传感终端选型中，如何结合 ESP32 Deep-Sleep、LoRaWAN Class A 窗口与 BLE 5.3 配网参数权衡续航与吞吐？","evidenceGroups":[{"groupId":"esp","aliases":["ESP32与STM32低功耗边缘网关数据采集设计.md"]},{"groupId":"lora","aliases":["LoRaWAN入网机制与ADR速率自适应.md"]},{"groupId":"ble","aliases":["BLE5.3_GATT服务与MTU吞吐优化.md"]}],"expectedKeywords":["Deep-Sleep","RX1","MTU"],"answerable":true},
+  {"id":"q47","category":"multi_hop","domain":"iot","question":"当 Modbus 从站持续返回 0x06 且网关串口 DMA 接收溢出时，轮询策略与中断缓存应如何联动调优？","evidenceGroups":[{"groupId":"modbus","aliases":["Modbus-RTU与RS-485总线排障手册.md"]},{"groupId":"stm32","aliases":["STM32_UART_DMA与独立看门狗实践.md"]}],"expectedKeywords":["0x06","100ms","RingBuffer","ORE"],"answerable":true},
+  {"id":"q48","category":"multi_hop","domain":"iot","question":"对比 FreeRTOS 中断投递队列与边缘网关断网 RingBuffer 缓存两级缓冲机制如何防止高并发遥测丢包。","evidenceGroups":[{"groupId":"rtos","aliases":["FreeRTOS任务调度与栈溢出诊断.md"]},{"groupId":"edge","aliases":["边缘网关RingBuffer与重连风暴治理.md"]}],"expectedKeywords":["xQueueSendFromISR","RingBuffer","限流批处理"],"answerable":true},
+  {"id":"q49","category":"exact_term","domain":"backend","question":"RestartClassLoader 导致的 ClassCastException 异常该如何排查和解决？","expectedSources":["Spring Boot DevTools 类加载器问题.md","Spring Boot DevTools 类加载器问题"],"expectedKeywords":["RestartClassLoader","ClassCastException"],"answerable":true},
+  {"id":"q50","category":"exact_term","domain":"backend","question":"项目中 @DistributedLock 注解在 publishArticle 上如何配置 Redisson 锁参数？","expectedSources":["分布式锁使用指南.md","分布式锁使用指南"],"expectedKeywords":["@DistributedLock","Redisson"],"answerable":true},
+  {"id":"q51","category":"architecture_concept","domain":"backend","question":"JWT 无状态认证与传统 Session-Cookie 认证相比有什么核心差异？","expectedSources":["JWT 核心概念.md","JWT.md"],"expectedKeywords":["JWT","无状态","Session"],"answerable":true},
+  {"id":"q52","category":"architecture_concept","domain":"backend","question":"Redis 哨兵模式如何判定主观下线与客观下线并完成故障切换？","expectedSources":["Redis10_哨兵模式.md","Redis哨兵"],"expectedKeywords":["哨兵","下线"],"answerable":true},
+  {"id":"q53","category":"architecture_concept","domain":"backend","question":"Redis 持久化机制中 RDB 和 AOF 各自有什么特点和适用场景？","expectedSources":["Redis08_持久化.md","持久化"],"expectedKeywords":["RDB","AOF"],"answerable":true},
+  {"id":"q54","category":"semantic_paraphrase","domain":"backend","question":"前后端分离时如果协议、域名或端口不一致被浏览器拦截，底层的安全约束是什么？","expectedSources":["CORS 初步理解学习.md","CORS 初步理解学习"],"expectedKeywords":["同源策略","CORS"],"answerable":true},
+  {"id":"q55","category":"out_of_domain","domain":"ood","question":"Kubernetes HPA 如何依据 GPU 利用率自定义指标进行 Pod 自动扩缩容？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q56","category":"out_of_domain","domain":"ood","question":"Rust 语言中 Pin 与 Unpin 在自引用异步 Future 里的内存安全原理是什么？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q57","category":"out_of_domain","domain":"ood","question":"PyTorch DistributedDataParallel 在多机训练中 Ring-AllReduce 梯度聚合怎么分段通信？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q58","category":"out_of_domain","domain":"ood","question":"5G NR 毫米波 Massive MIMO 混合波束赋形中的信道互易性校准矩阵该如何数学推导？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q59","category":"negative_trap","domain":"iot_trap","question":"CANopen DS-402 伺服驱动器在插补位置模式下 0x60C1 子索引 PDO 映射时序如何配置？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q60","category":"negative_trap","domain":"iot_trap","question":"ZigBee 3.0 Green Power 无源设备在 BDB 组网阶段 TCLK 密钥协商帧的具体字节偏移量是多少？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q61","category":"negative_trap","domain":"iot_trap","question":"OPC UA PubSub over TSN 在 IEEE 802.1Qbv 时间感知整形门控列表周期下怎么分配保护带？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q62","category":"negative_trap","domain":"iot_trap","question":"Matter 1.2 Thread 边界路由器在 SRP 租约续订时 MLE 链路建立 TLV 的 HMAC 计算过程是什么？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q63","category":"negative_trap","domain":"backend_trap","question":"MySQL InnoDB Undo Log 历史列表超过 100 万时 Purge 线程并行度动态自适应算法是什么？","expectedSources":[],"expectedKeywords":[],"answerable":false},
+  {"id":"q64","category":"negative_trap","domain":"backend_trap","question":"RedisBloom 模块中 Cuckoo Filter 删除元素发生指纹哈希冲突时如何重定位？","expectedSources":[],"expectedKeywords":[],"answerable":false}
 ]
