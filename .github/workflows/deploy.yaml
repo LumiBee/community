@@ -36,6 +36,8 @@ jobs:
       with:
         context: .
         push: true
+        provenance: false
+        sbom: false
         tags: |
           crpi-b2zqj72xfxs4wt9b.cn-heyuan.personal.cr.aliyuncs.com/lumibee/hive-app:latest
           crpi-b2zqj72xfxs4wt9b.cn-heyuan.personal.cr.aliyuncs.com/lumibee/hive-app:${{ github.sha }}
