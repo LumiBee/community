@@ -30,8 +30,11 @@ import org.springframework.cache.CacheManager;
 import org.springframework.context.ApplicationEventPublisher;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -76,6 +79,37 @@ class ArticleServiceImplTest {
         ArticleDetailsDTO res = articleService.getArticleById(15);
         assertNotNull(res);
         assertEquals("Test Article", res.getTitle());
+    }
+
+    @Test
+    void getArticleBySlugReturnsDefensiveCopySoUserStateNeverPollutesL1Cache() {
+        ArticleDetailsDTO cached = new ArticleDetailsDTO();
+        cached.setArticleId(106);
+        cached.setSlug("race-condition");
+        cached.setTitle("竞态条件");
+        cached.setFavoriteCount(3);
+        cached.setLiked(false);
+        cached.setFollowed(false);
+
+        when(cacheBreakdownProtectionService.getWithBreakdownProtection(
+                eq("articles::detail"), eq("race-condition"), any()))
+                .thenReturn(cached);
+        when(redisCounterService.getArticleViewCount(106)).thenReturn(10);
+        when(redisCounterService.recordView(106, 1L, "127.0.0.1")).thenReturn(false);
+
+        ArticleDetailsDTO viewForUserA = articleService.getArticleBySlug("race-condition", 1L, "127.0.0.1");
+        assertNotSame(cached, viewForUserA);
+        viewForUserA.setLiked(true);
+        viewForUserA.setFollowed(true);
+
+        when(redisCounterService.recordView(106, null, "10.0.0.1")).thenReturn(false);
+        ArticleDetailsDTO viewForAnon = articleService.getArticleBySlug("race-condition", null, "10.0.0.1");
+        assertNotSame(cached, viewForAnon);
+        assertFalse(viewForAnon.isLiked());
+        assertFalse(viewForAnon.isFollowed());
+        assertFalse(cached.isLiked());
+        assertFalse(cached.isFollowed());
+        assertTrue(viewForUserA.isLiked());
     }
 
     @Test

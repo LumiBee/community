@@ -26,9 +26,12 @@ import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -69,19 +72,65 @@ class KnowledgeBaseServiceTest {
         KnowledgeDocumentDTO updated = service.syncSingleArticle(
                 1L, 42, "新文章标题", "## 章节\n\n这是更新后的文章正文内容。");
 
-        verify(vectorStore).delete(List.of("old-chunk-1", "old-chunk-2"));
-
         ArgumentCaptor<List<Document>> docsCaptor = ArgumentCaptor.forClass(List.class);
         verify(vectorStore).accept(docsCaptor.capture());
         List<Document> stored = docsCaptor.getValue();
         assertFalse(stored.isEmpty());
         assertEquals("qwen3.7-text-embedding", stored.get(0).getMetadata().get("embedding_model"));
         assertEquals("v2-markdown-parent-child", stored.get(0).getMetadata().get("splitter_version"));
+        assertEquals("public", stored.get(0).getMetadata().get("visibility"));
         assertEquals("新文章标题", stored.get(0).getMetadata().get("source_filename"));
+
+        ArgumentCaptor<List<String>> deleteCaptor = ArgumentCaptor.forClass(List.class);
+        verify(vectorStore).delete(deleteCaptor.capture());
+        assertEquals(2, deleteCaptor.getValue().size());
+        assertTrue(deleteCaptor.getValue().containsAll(List.of("old-chunk-1", "old-chunk-2")));
 
         verify(docMapper).updateById(oldRecord);
         assertEquals("新文章标题", updated.getSourceName());
         assertEquals("qwen3.7-text-embedding", updated.getEmbeddingModel());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void storeChunkedDocumentsRollsBackNewVectorsAndPreservesOldOnesWhenDbTransactionFails() {
+        VectorStore vectorStore = mock(VectorStore.class);
+        KnowledgeDocumentMapper docMapper = mock(KnowledgeDocumentMapper.class);
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+
+        KnowledgeDocument oldRecord = new KnowledgeDocument();
+        oldRecord.setId(55L);
+        oldRecord.setUserId(7L);
+        oldRecord.setDocType("markdown");
+        oldRecord.setSourceName("guide.md");
+        oldRecord.setChunkIds("[\"old-vec-1\"]");
+
+        when(docMapper.selectList(any())).thenReturn(List.of(oldRecord));
+        doAnswer(inv -> {
+            throw new IllegalStateException("MySQL write failed");
+        }).when(parentMapper).insertBatch(any());
+
+        KnowledgeBaseService service = new KnowledgeBaseService(
+                providerOf(vectorStore),
+                providerOf((VectorIndexInitializer) null),
+                docMapper,
+                mock(ArticleMapper.class),
+                new MarkdownSectionSplitter(),
+                new ObjectMapper(),
+                "qwen3.7-text-embedding",
+                providerOf(parentMapper),
+                providerOf((RagRetrievalCacheService) null),
+                providerOf(null),
+                providerOf(null));
+
+        assertThrows(IllegalStateException.class, () -> service.ingestMarkdownContent(
+                "guide.md", "# 标题\n\n测试事务失败时向量补偿回滚逻辑。", "markdown", null, 7L, 64L));
+
+        ArgumentCaptor<List<String>> deleteCaptor = ArgumentCaptor.forClass(List.class);
+        verify(vectorStore).delete(deleteCaptor.capture());
+        assertFalse(deleteCaptor.getValue().contains("old-vec-1"));
+        assertFalse(deleteCaptor.getValue().isEmpty());
+        verify(docMapper, never()).updateById(any(KnowledgeDocument.class));
     }
 
     @Test

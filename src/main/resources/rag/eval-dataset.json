@@ -3,7 +3,7 @@
     "id": "q01",
     "category": "exact_term",
     "question": "RestartClassLoader 导致的 ClassCastException 异常该如何排查和解决？",
-    "expectedSources": ["Spring Boot DevTools 类加载器问题.md"],
+    "expectedSources": ["Spring Boot DevTools 类加载器问题.md", "Spring Boot DevTools 类加载器问题"],
     "expectedKeywords": ["RestartClassLoader", "ClassCastException"],
     "answerable": true
   },
@@ -11,7 +11,7 @@
     "id": "q02",
     "category": "exact_term",
     "question": "SSE 流式响应出现 Response Already Committed 和 AuthorizationDeniedException 报错的原因是什么？",
-    "expectedSources": ["SS6 和 SSE 引发的问题md.md"],
+    "expectedSources": ["SS6 和 SSE 引发的问题md.md", "Spring Security + SSE 流式输出引发的 \"Response Already Committed\""],
     "expectedKeywords": ["SseEmitter", "AuthorizationDeniedException", "already been committed"],
     "answerable": true
   },
@@ -19,7 +19,7 @@
     "id": "q03",
     "category": "exact_term",
     "question": "项目中 @DistributedLock 注解在 publishArticle 上是怎么配置 Redisson 锁参数的？",
-    "expectedSources": ["分布式锁使用指南.md"],
+    "expectedSources": ["分布式锁使用指南.md", "分布式锁使用指南"],
     "expectedKeywords": ["@DistributedLock", "Redisson", "publishArticle"],
     "answerable": true
   },
@@ -27,7 +27,7 @@
     "id": "q04",
     "category": "exact_term",
     "question": "Elasticsearch 前缀搜索功能中的 match_bool_prefix 策略是如何实现的？",
-    "expectedSources": ["search-implementation-guide.md"],
+    "expectedSources": ["search-implementation-guide.md", "Spring Boot + Elasticsearch 搜索功能实现指南"],
     "expectedKeywords": ["match_bool_prefix", "Elasticsearch"],
     "answerable": true
   },
@@ -35,7 +35,7 @@
     "id": "q05",
     "category": "exact_term",
     "question": "Elasticsearch boosting 查询里 negative_boost 参数有什么作用？",
-    "expectedSources": ["Elasticsearch 相关性控制的艺术.md"],
+    "expectedSources": ["Elasticsearch 相关性控制的艺术.md", "Elasticsearch 相关性控制的艺术"],
     "expectedKeywords": ["boosting", "negative_boost"],
     "answerable": true
   },
@@ -43,7 +43,7 @@
     "id": "q06",
     "category": "exact_term",
     "question": "Spring Boot 3.x 将 RestHighLevelClient 替换成了什么 Elasticsearch 客户端？",
-    "expectedSources": ["elasticsearch-spring-boot-3-fix.md"],
+    "expectedSources": ["elasticsearch-spring-boot-3-fix.md", "Spring Boot 3.4.5 + Elasticsearch 配置问题分析及解决方案"],
     "expectedKeywords": ["RestHighLevelClient", "ElasticsearchClient"],
     "answerable": true
   },
@@ -51,7 +51,7 @@
     "id": "q07",
     "category": "exact_term",
     "question": "SpringDoc OpenAPI 3 在 Spring Boot 3.x 中需要引入哪个 Maven 依赖？",
-    "expectedSources": ["SpringDoc（OpenAPI 3）核心注解实战.md"],
+    "expectedSources": ["SpringDoc（OpenAPI 3）核心注解实战.md", "SpringDoc（OpenAPI 3）核心注解实战"],
     "expectedKeywords": ["springdoc-openapi-starter-webmvc-ui"],
     "answerable": true
   },
@@ -59,7 +59,7 @@
     "id": "q08",
     "category": "semantic_paraphrase",
     "question": "为什么创建完收藏夹后前端页面不马上显示，非得手动刷新浏览器才会出现？",
-    "expectedSources": ["深入理解\"竞态条件\".md"],
+    "expectedSources": ["深入理解\"竞态条件\".md", "竞态条件"],
     "expectedKeywords": ["竞态条件", "收藏夹"],
     "answerable": true
   },
@@ -67,7 +67,7 @@
     "id": "q09",
     "category": "semantic_paraphrase",
     "question": "怎么按照不同业务数据的新鲜度要求设置差异化过期时间，防止首页列表一直展示老数据？",
-    "expectedSources": ["自动清理缓存设计.md"],
+    "expectedSources": ["自动清理缓存设计.md", "自动缓存清理设计"],
     "expectedKeywords": ["TTL", "2小时", "30分钟"],
     "answerable": true
   },
@@ -75,7 +75,7 @@
     "id": "q10",
     "category": "semantic_paraphrase",
     "question": "前后端分离时如果协议、域名或端口不一致被浏览器拦截，底层的安全约束机制是什么？",
-    "expectedSources": ["CORS 初步理解学习.md"],
+    "expectedSources": ["CORS 初步理解学习.md", "CORS 初步理解学习"],
     "expectedKeywords": ["同源策略", "CORS"],
     "answerable": true
   },
@@ -83,7 +83,7 @@
     "id": "q11",
     "category": "semantic_paraphrase",
     "question": "大模型应用里怎样绕开默认内存存储，实现一个能把历史聊天记录落盘保存的记忆组件？",
-    "expectedSources": ["Spring AI 指南：如何自主构造 ChatMemory.md"],
+    "expectedSources": ["Spring AI 指南：如何自主构造 ChatMemory.md", "Spring AI 指南：如何自主构造 ChatMemory"],
     "expectedKeywords": ["ChatMemory", "持久化"],
     "answerable": true
   },
@@ -91,7 +91,7 @@
     "id": "q12",
     "category": "semantic_paraphrase",
     "question": "传统安全组防火墙和专门拦截 HTTP 应用层攻击的防护设备之间最本质的区别是什么？",
-    "expectedSources": ["WAF 入门扫盲.md"],
+    "expectedSources": ["WAF 入门扫盲.md", "WAF 入门扫盲"],
     "expectedKeywords": ["WAF", "应用层"],
     "answerable": true
   },
@@ -99,7 +99,7 @@
     "id": "q13",
     "category": "semantic_paraphrase",
     "question": "高并发系统里为什么会出现老旧接口和新增接口参数形态打架，如何靠中间转换层兼容？",
-    "expectedSources": ["拯救不兼容的老代码：适配器模式.md"],
+    "expectedSources": ["拯救不兼容的老代码：适配器模式.md", "拯救不兼容的老代码：适配器模式"],
     "expectedKeywords": ["适配器模式", "接口"],
     "answerable": true
   },
@@ -107,7 +107,7 @@
     "id": "q14",
     "category": "architecture_concept",
     "question": "JWT 无状态认证与传统 Session-Cookie 认证相比有什么区别和核心优势？",
-    "expectedSources": ["JWT 核心概念.md", "JWT.md"],
+    "expectedSources": ["JWT 核心概念.md", "JWT 核心概念", "JWT.md"],
     "expectedKeywords": ["JWT", "无状态", "Session"],
     "answerable": true
   },
@@ -115,7 +115,7 @@
     "id": "q15",
     "category": "architecture_concept",
     "question": "Redis 哨兵模式是如何判断节点下线并完成主从故障切换的？",
-    "expectedSources": ["Redis10_哨兵模式.md"],
+    "expectedSources": ["Redis10_哨兵模式.md", "Redis哨兵"],
     "expectedKeywords": ["哨兵", "主", "下线"],
     "answerable": true
   },
@@ -123,7 +123,7 @@
     "id": "q16",
     "category": "architecture_concept",
     "question": "Redis 持久化机制中 RDB 和 AOF 各有什么特点和适用场景？",
-    "expectedSources": ["Redis08_持久化.md"],
+    "expectedSources": ["Redis08_持久化.md", "持久化"],
     "expectedKeywords": ["RDB", "AOF"],
     "answerable": true
   },
@@ -131,7 +131,7 @@
     "id": "q17",
     "category": "architecture_concept",
     "question": "Redis 主从复制的同步流程和原理是怎样的？",
-    "expectedSources": ["Redis09_深入理解主从复制.md"],
+    "expectedSources": ["Redis09_深入理解主从复制.md", "主从复制"],
     "expectedKeywords": ["主从复制", "Redis"],
     "answerable": true
   },
@@ -139,7 +139,7 @@
     "id": "q18",
     "category": "architecture_concept",
     "question": "Redis 集群模式是如何进行数据分片和槽位管理的？",
-    "expectedSources": ["Redis11_集群模式.md"],
+    "expectedSources": ["Redis11_集群模式.md", "Redis集群"],
     "expectedKeywords": ["集群", "槽"],
     "answerable": true
   },
@@ -147,7 +147,7 @@
     "id": "q19",
     "category": "architecture_concept",
     "question": "Elasticsearch 向量检索的基本原理以及稠密向量如何建立索引？",
-    "expectedSources": ["向量检索学习指南.md"],
+    "expectedSources": ["向量检索学习指南.md", "Elasticsearch 向量检索深入学习"],
     "expectedKeywords": ["向量", "Elasticsearch"],
     "answerable": true
   },
@@ -155,7 +155,7 @@
     "id": "q20",
     "category": "architecture_concept",
     "question": "Spring Security 是如何通过过滤器链实现身份验证和权限控制的？",
-    "expectedSources": ["Spring Security实战-构建安全的Web应用.md"],
+    "expectedSources": ["Spring Security实战-构建安全的Web应用.md", "Spring Security实战-构建安全的Web应用"],
     "expectedKeywords": ["Spring Security", "过滤器"],
     "answerable": true
   },
@@ -163,7 +163,7 @@
     "id": "q21",
     "category": "architecture_concept",
     "question": "Docker 容器技术相比传统虚拟机如何解决环境依赖和资源开销问题？",
-    "expectedSources": ["Docker 入门指南.md"],
+    "expectedSources": ["Docker 入门指南.md", "Docker 入门指南"],
     "expectedKeywords": ["Docker", "虚拟机"],
     "answerable": true
   },
@@ -171,7 +171,7 @@
     "id": "q22",
     "category": "project_practice",
     "question": "Spring AOP 底层是如何运用代理模式在不修改业务源码的情况下增强方法的？",
-    "expectedSources": ["Spring AOP 的灵魂：代理模式.md"],
+    "expectedSources": ["Spring AOP 的灵魂：代理模式.md", "Spring AOP 的灵魂：代理模式"],
     "expectedKeywords": ["代理模式", "AOP"],
     "answerable": true
   },
@@ -179,7 +179,7 @@
     "id": "q23",
     "category": "project_practice",
     "question": "Spring Boot 配置多数据源时为什么需要排除或手动控制 DataSourceAutoConfiguration？",
-    "expectedSources": ["Spring Boot 多数据源配置.md"],
+    "expectedSources": ["Spring Boot 多数据源配置.md", "Spring Boot 多数据源配置指南：从自动配置到手动掌控"],
     "expectedKeywords": ["DataSourceAutoConfiguration", "多数据源"],
     "answerable": true
   },
@@ -187,7 +187,7 @@
     "id": "q24",
     "category": "project_practice",
     "question": "Java 序列化与反序列化中 Jackson 处理对象转换有哪些常见问题和解决方案？",
-    "expectedSources": ["Java_序列化与反序列化完全指南.md"],
+    "expectedSources": ["Java_序列化与反序列化完全指南.md", "Java 序列化与反序列化完全指南：从基础到实战"],
     "expectedKeywords": ["序列化", "Jackson"],
     "answerable": true
   },
@@ -195,7 +195,7 @@
     "id": "q25",
     "category": "project_practice",
     "question": "MyBatis-Plus 相比原生 MyBatis 提供了哪些无侵入的增强特性？",
-    "expectedSources": ["MyBatis-plus.md"],
+    "expectedSources": ["MyBatis-plus.md", "MyBatis-plus"],
     "expectedKeywords": ["MyBatis-Plus", "CRUD"],
     "answerable": true
   },
@@ -227,7 +227,7 @@
     "id": "q29",
     "category": "multi_hop",
     "question": "在博客系统高并发发布和读取场景中，Redisson 分布式锁和 Redis 分级 TTL 缓存清理是如何配合保障一致性的？",
-    "expectedSources": ["分布式锁使用指南.md", "自动清理缓存设计.md"],
+    "expectedSources": ["分布式锁使用指南.md", "分布式锁使用指南", "自动清理缓存设计.md", "自动缓存清理设计"],
     "expectedKeywords": ["Redisson", "TTL", "缓存"],
     "answerable": true
   },
@@ -235,7 +235,7 @@
     "id": "q30",
     "category": "multi_hop",
     "question": "结合前后端分离的 CORS 约束与 JWT 无状态认证机制，请求在 Spring Security 过滤器链中是如何被鉴权放行的？",
-    "expectedSources": ["CORS 初步理解学习.md", "JWT 核心概念.md", "Spring Security实战-构建安全的Web应用.md"],
+    "expectedSources": ["CORS 初步理解学习.md", "CORS 初步理解学习", "JWT 核心概念.md", "JWT 核心概念", "Spring Security实战-构建安全的Web应用.md", "Spring Security实战-构建安全的Web应用"],
     "expectedKeywords": ["CORS", "JWT", "过滤器"],
     "answerable": true
   },
@@ -243,7 +243,7 @@
     "id": "q31",
     "category": "multi_hop",
     "question": "Spring Boot 3.x 升级到 ElasticsearchClient 后，系统是如何结合向量检索与 boosting 相关性控制提升搜索精度的？",
-    "expectedSources": ["elasticsearch-spring-boot-3-fix.md", "向量检索学习指南.md", "Elasticsearch 相关性控制的艺术.md"],
+    "expectedSources": ["elasticsearch-spring-boot-3-fix.md", "Spring Boot 3.4.5 + Elasticsearch 配置问题分析及解决方案", "向量检索学习指南.md", "Elasticsearch 向量检索深入学习", "Elasticsearch 相关性控制的艺术.md", "Elasticsearch 相关性控制的艺术"],
     "expectedKeywords": ["ElasticsearchClient", "向量", "boosting"],
     "answerable": true
   },
@@ -251,7 +251,7 @@
     "id": "q32",
     "category": "multi_hop",
     "question": "在 SSE 流式问答场景下，Spring Security 异步派发授权异常和 Redis 哨兵故障切换分别会对线上可用性造成什么影响？",
-    "expectedSources": ["SS6 和 SSE 引发的问题md.md", "Redis10_哨兵模式.md"],
+    "expectedSources": ["SS6 和 SSE 引发的问题md.md", "Spring Security + SSE 流式输出引发的 \"Response Already Committed\"", "Redis10_哨兵模式.md", "Redis哨兵"],
     "expectedKeywords": ["SseEmitter", "哨兵"],
     "answerable": true
   },

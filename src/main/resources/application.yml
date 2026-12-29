@@ -107,6 +107,11 @@ spring:
       chat:
         options:
           model: ${DASHSCOPE_CHAT_MODEL:qwen4-max}
+    retry:
+      max-attempts: 2
+      backoff:
+        initial-interval: 500ms
+        max-interval: 2s
     dashscope:
       api-key: ${DASHSCOPE_API_KEY:}
       embedding:
@@ -272,3 +277,12 @@ rag:
 jwt:
   secret: ${JWT_SECRET:change_this_dev_secret_key_please_change_to_strong_random}
   expiration: ${JWT_EXPIRATION:86400000} # 24小时，单位: 毫秒
+
+# 对话模型故障自动切换配置（主模型触发用完即停/限流/异常时按顺序自动切换）
+ai:
+  chat:
+    fallback:
+      enabled: ${AI_CHAT_FALLBACK_ENABLED:true}
+      models: ${DASHSCOPE_CHAT_FALLBACK_MODELS:glm-5.4,kimi-k3.1-pro,deepseek-v4.1-flash-1214,deepseek-v4.1-flash-1017}
+      quota-cooldown: ${AI_CHAT_QUOTA_COOLDOWN:PT6H}
+      transient-cooldown: ${AI_CHAT_TRANSIENT_COOLDOWN:PT5M}

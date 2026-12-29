@@ -49,7 +49,9 @@ class KnowledgeBaseToolTest {
         VectorStore vectorStore = mock(VectorStore.class);
         HybridRagRetriever retriever = mock(HybridRagRetriever.class);
 
-        when(retriever.retrieve(eq(vectorStore), eq("分布式锁"), eq(42L), eq(null), eq("advanced"), eq(List.of()), eq(5)))
+        when(retriever.retrieve(
+                eq(vectorStore), eq("分布式锁"), eq(42L), eq(null), eq("advanced"), eq(List.of()), eq(5),
+                org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyBoolean()))
                 .thenReturn(HybridRagRetriever.RetrievalResult.builder()
                         .mode("advanced")
                         .routeType("SEMANTIC_COMPLEX")
@@ -64,7 +66,8 @@ class KnowledgeBaseToolTest {
         KnowledgeBaseTool tool = new KnowledgeBaseTool(providerOf(vectorStore), retriever);
         String output = tool.searchPersonalKnowledgeBase("分布式锁", "");
 
-        verify(retriever).retrieve(any(), eq("分布式锁"), eq(42L), eq(null), eq("advanced"), eq(List.of()), anyInt());
+        verify(retriever).retrieve(any(), eq("分布式锁"), eq(42L), eq(null), eq("advanced"), eq(List.of()), anyInt(),
+                org.mockito.ArgumentMatchers.eq(false), org.mockito.ArgumentMatchers.eq(true));
         assertTrue(output.contains("《分布式锁指南.md》"));
         assertTrue(output.contains("Redisson RLock"));
     }

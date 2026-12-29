@@ -3,6 +3,8 @@ package com.lumibee.hive.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.lumibee.hive.cache.TwoLevelCacheManager;
 import com.lumibee.hive.dto.ArticleDetailsDTO;
 import com.lumibee.hive.dto.ArticleExcerptDTO;
 import com.lumibee.hive.dto.ArticlePublishRequestDTO;
@@ -43,6 +45,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -93,6 +96,24 @@ public class ArticleServiceImpl implements ArticleService {
     private ArticleDtoAssembler articleDtoAssembler;
     @Autowired
     private ArticlePublishHelper articlePublishHelper;
+
+    // 仅在启用 L1+L2 二级缓存时用于消除只读详情热路径上的重复 Redis 计数与访客去重 RTT
+    private final com.github.benmanes.caffeine.cache.Cache<String, Boolean> recentViewerDedup = Caffeine.newBuilder()
+            .maximumSize(4096)
+            .expireAfterWrite(Duration.ofSeconds(60))
+            .build();
+    private final com.github.benmanes.caffeine.cache.Cache<Integer, Integer> localViewCountSnapshot = Caffeine.newBuilder()
+            .maximumSize(1024)
+            .expireAfterWrite(Duration.ofSeconds(5))
+            .build();
+    private final com.github.benmanes.caffeine.cache.Cache<Integer, Integer> localFavoriteCountSnapshot = Caffeine.newBuilder()
+            .maximumSize(1024)
+            .expireAfterWrite(Duration.ofSeconds(5))
+            .build();
+
+    private boolean isTwoLevelCacheEnabled() {
+        return cacheManager instanceof TwoLevelCacheManager;
+    }
 
     @Override
     @Transactional(readOnly = true)
@@ -149,6 +170,7 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     @Override
+    @Cacheable(value = "articles::list::popular", key = "#limit")
     @Transactional(readOnly = true)
     public List<ArticleExcerptDTO> getPopularArticles(int limit) {
         try {
@@ -267,41 +289,72 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     @Override
-    @Transactional
     public ArticleDetailsDTO getArticleBySlug(String slug) {
         return getArticleBySlugWithBreakdownProtection(slug, null, null, false);
     }
 
     @Override
-    @Transactional
     public ArticleDetailsDTO getArticleBySlug(String slug, Long userId, String ipAddress) {
         return getArticleBySlugWithBreakdownProtection(slug, userId, ipAddress, true);
     }
 
     private ArticleDetailsDTO getArticleBySlugWithBreakdownProtection(
             String slug, Long userId, String ipAddress, boolean incrementView) {
-        ArticleDetailsDTO article = cacheBreakdownProtectionService.getWithBreakdownProtection(
+        ArticleDetailsDTO cached = cacheBreakdownProtectionService.getWithBreakdownProtection(
                 "articles::detail",
                 slug,
-                () -> loadArticleFromDatabaseWithSlug(slug, userId));
+                () -> loadArticleFromDatabaseWithSlug(slug));
 
-        if (article != null) {
-            if (incrementView) {
-                article.setViewCount(incrementAndGetViewCount(article.getArticleId(), userId, ipAddress));
-            } else {
-                article.setViewCount(redisCounterService.getArticleViewCount(article.getArticleId()));
-            }
+        if (cached == null) {
+            return null;
+        }
+        ArticleDetailsDTO article = cached.copyView();
+        if (incrementView) {
+            article.setViewCount(incrementAndGetViewCount(article.getArticleId(), userId, ipAddress));
+        } else {
+            article.setViewCount(getCachedViewCount(article.getArticleId()));
+        }
+        if (article.getFavoriteCount() == null) {
+            article.setFavoriteCount(getFavoriteCount(article.getArticleId()));
         }
         return article;
     }
 
+    private int getCachedViewCount(Integer articleId) {
+        if (isTwoLevelCacheEnabled()) {
+            Integer snap = localViewCountSnapshot.getIfPresent(articleId);
+            if (snap != null) {
+                return snap;
+            }
+        }
+        int count = redisCounterService.getArticleViewCount(articleId);
+        if (isTwoLevelCacheEnabled()) {
+            localViewCountSnapshot.put(articleId, count);
+        }
+        return count;
+    }
+
     private int incrementAndGetViewCount(Integer articleId, Long userId, String ipAddress) {
+        if (isTwoLevelCacheEnabled()) {
+            String viewerKey = articleId + ":" + (userId != null ? "u:" + userId : "ip:" + (ipAddress != null ? ipAddress : "unknown"));
+            if (recentViewerDedup.getIfPresent(viewerKey) != null) {
+                return getCachedViewCount(articleId);
+            }
+            recentViewerDedup.put(viewerKey, Boolean.TRUE);
+        }
+
         Integer currentViewCount = redisCounterService.getArticleViewCount(articleId);
         boolean isNewView = redisCounterService.recordView(articleId, userId, ipAddress);
         if (!isNewView) {
+            if (isTwoLevelCacheEnabled()) {
+                localViewCountSnapshot.put(articleId, currentViewCount);
+            }
             return currentViewCount;
         }
         int finalViewCount = redisCounterService.incrementArticleView(articleId);
+        if (isTwoLevelCacheEnabled()) {
+            localViewCountSnapshot.put(articleId, finalViewCount);
+        }
         try {
             redisPopularArticleService.incrementArticleView(articleId);
         } catch (Exception e) {
@@ -310,7 +363,7 @@ public class ArticleServiceImpl implements ArticleService {
         return finalViewCount;
     }
 
-    private ArticleDetailsDTO loadArticleFromDatabaseWithSlug(String slug, Long userId) {
+    private ArticleDetailsDTO loadArticleFromDatabaseWithSlug(String slug) {
         QueryWrapper<Article> wrapper = new QueryWrapper<>();
         wrapper.eq("slug", slug).eq("deleted", 0);
         Article article = articleMapper.selectOne(wrapper);
@@ -360,11 +413,10 @@ public class ArticleServiceImpl implements ArticleService {
 
             syncElasticsearchIndexIfMissing(article, user);
 
-            if (userId != null && user != null && !userId.equals(user.getId())) {
-                articleDetailsDTO.setFollowed(userService.isFollowing(userId, user.getId()));
-            } else {
-                articleDetailsDTO.setFollowed(false);
-            }
+            articleDetailsDTO.setFavoriteCount(getFavoriteCount(article.getArticleId()));
+            articleDetailsDTO.setLiked(false);
+            articleDetailsDTO.setFollowed(false);
+            articleDetailsDTO.setFavorited(false);
             return articleDetailsDTO;
         } catch (Exception e) {
             log.error("获取文章详情失败: slug={}", slug, e);
@@ -397,12 +449,12 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     @Override
-    @Transactional
     public ArticleDetailsDTO getArticleById(int articleId) {
-        return cacheBreakdownProtectionService.getWithBreakdownProtection(
+        ArticleDetailsDTO cached = cacheBreakdownProtectionService.getWithBreakdownProtection(
                 "articles::detail",
                 String.valueOf(articleId),
                 () -> loadArticleFromDatabaseWithId(articleId));
+        return cached != null ? cached.copyView() : null;
     }
 
     private ArticleDetailsDTO loadArticleFromDatabaseWithId(int articleId) {
@@ -717,14 +769,25 @@ public class ArticleServiceImpl implements ArticleService {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public int getFavoriteCount(int articleId) {
+        if (isTwoLevelCacheEnabled()) {
+            Integer snap = localFavoriteCountSnapshot.getIfPresent(articleId);
+            if (snap != null) {
+                return snap;
+            }
+        }
         try {
             int favoriteCount = redisCounterService.getArticleFavoriteCount(articleId);
             if (!redisCounterService.existsArticleFavoriteCount(articleId)) {
                 int dbCount = favoriteMapper.countArticlesFavorited(articleId);
                 redisCounterService.setArticleFavoriteCount(articleId, dbCount);
+                if (isTwoLevelCacheEnabled()) {
+                    localFavoriteCountSnapshot.put(articleId, dbCount);
+                }
                 return dbCount;
+            }
+            if (isTwoLevelCacheEnabled()) {
+                localFavoriteCountSnapshot.put(articleId, favoriteCount);
             }
             return favoriteCount;
         } catch (Exception e) {

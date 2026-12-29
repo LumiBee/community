@@ -1,6 +1,7 @@
 package com.lumibee.hive.agent;
 
 import cn.hutool.core.collection.CollUtil;
+import com.lumibee.hive.tools.AgentUserContext;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.extern.log4j.Log4j2;
@@ -18,8 +19,14 @@ import org.springframework.ai.model.tool.ToolExecutionResult;
 import org.springframework.ai.tool.ToolCallback;
 import reactor.core.publisher.Flux;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -29,6 +36,11 @@ import java.util.stream.Collectors;
 @Data
 @Log4j2
 public class ToolCallAgent extends ReActAgent {
+
+    private static final int MAX_CONTEXT_BUDGET_CHARS = 16_000;
+    private static final int MAX_TOOL_RESPONSE_CHARS = 2_400;
+    private static final long TOOL_EXECUTION_TIMEOUT_SECONDS = 20L;
+    private static final ExecutorService TOOL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private final ToolCallback[] availableTools;
     private ChatResponse toolCallChatResponse;
@@ -60,6 +72,7 @@ public class ToolCallAgent extends ReActAgent {
         if (getCurrentStep() > 1 && getNextStepPrompt() != null && !getNextStepPrompt().isEmpty()) {
             getMessageList().add(new UserMessage(getNextStepPrompt()));
         }
+        trimHistoryToBudget(MAX_CONTEXT_BUDGET_CHARS);
         Prompt prompt = new Prompt(getMessageList(), chatOptions);
         AtomicBoolean streamedAnyDelta = new AtomicBoolean(false);
         AtomicReference<ChatResponse> aggregatedRef = new AtomicReference<>();
@@ -139,6 +152,7 @@ public class ToolCallAgent extends ReActAgent {
             UserMessage userMessage = new UserMessage(getNextStepPrompt());
             getMessageList().add(userMessage);
         }
+        trimHistoryToBudget(MAX_CONTEXT_BUDGET_CHARS);
         List<Message> messageList = getMessageList();
         Prompt prompt = new Prompt(messageList, chatOptions);
         try {
@@ -179,10 +193,37 @@ public class ToolCallAgent extends ReActAgent {
         }
 
         Prompt prompt = new Prompt(getMessageList(), chatOptions);
-        ToolExecutionResult toolExecutionResult = toolCallingManager.executeToolCalls(prompt, toolCallChatResponse);
-        setMessageList(toolExecutionResult.conversationHistory());
+        Long currentUserId = AgentUserContext.getCurrentUserId();
+        CompletableFuture<ToolExecutionResult> future = CompletableFuture.supplyAsync(() -> {
+            AgentUserContext.setCurrentUserId(currentUserId);
+            try {
+                return toolCallingManager.executeToolCalls(prompt, toolCallChatResponse);
+            } finally {
+                AgentUserContext.clear();
+            }
+        }, TOOL_EXECUTOR);
 
-        ToolResponseMessage toolResponseMessage = (ToolResponseMessage) CollUtil.getLast(toolExecutionResult.conversationHistory());
+        ToolExecutionResult toolExecutionResult;
+        try {
+            toolExecutionResult = future.get(TOOL_EXECUTION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException te) {
+            future.cancel(true);
+            AssistantMessage assistantMsg = toolCallChatResponse.getResult().getOutput();
+            getMessageList().add(assistantMsg);
+            List<ToolResponseMessage.ToolResponse> timeoutResponses = assistantMsg.getToolCalls().stream()
+                    .map(tc -> new ToolResponseMessage.ToolResponse(
+                            tc.id(), tc.name(),
+                            "工具调用超时（超过 " + TOOL_EXECUTION_TIMEOUT_SECONDS + " 秒），请基于已有信息或替代方案作答。"))
+                    .toList();
+            getMessageList().add(ToolResponseMessage.builder().responses(timeoutResponses).build());
+            return "工具调用超时（>" + TOOL_EXECUTION_TIMEOUT_SECONDS + "s），已中止阻塞等待";
+        } catch (Exception e) {
+            throw new RuntimeException("工具执行失败: " + e.getMessage(), e);
+        }
+
+        setMessageList(new ArrayList<>(toolExecutionResult.conversationHistory()));
+
+        ToolResponseMessage toolResponseMessage = (ToolResponseMessage) CollUtil.getLast(getMessageList());
         String results = toolResponseMessage.getResponses().stream()
                 .map(response -> "工具 " + response.name() + " 执行结果: " + response.responseData())
                 .collect(Collectors.joining("\n"));
@@ -201,5 +242,65 @@ public class ToolCallAgent extends ReActAgent {
             return this.lastAssistantText;
         }
         return results;
+    }
+
+    /**
+     * 按字符预算裁剪历史消息窗口，同时保障带 toolCalls 的 AssistantMessage 与紧随其后的 ToolResponseMessage 原子成对保留或移除。
+     */
+    void trimHistoryToBudget(int maxTotalChars) {
+        List<Message> messages = getMessageList();
+        if (messages == null || messages.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < messages.size(); i++) {
+            Message msg = messages.get(i);
+            if (msg instanceof ToolResponseMessage trm) {
+                boolean truncated = false;
+                List<ToolResponseMessage.ToolResponse> trimmedResponses = new ArrayList<>(trm.getResponses().size());
+                for (ToolResponseMessage.ToolResponse resp : trm.getResponses()) {
+                    String data = resp.responseData();
+                    if (data != null && data.length() > MAX_TOOL_RESPONSE_CHARS) {
+                        data = data.substring(0, MAX_TOOL_RESPONSE_CHARS) + "...(已截断)";
+                        truncated = true;
+                    }
+                    trimmedResponses.add(new ToolResponseMessage.ToolResponse(resp.id(), resp.name(), data));
+                }
+                if (truncated) {
+                    messages.set(i, ToolResponseMessage.builder().responses(trimmedResponses).build());
+                }
+            }
+        }
+
+        while (messages.size() > 2 && computeTotalChars(messages) > maxTotalChars) {
+            Message first = messages.get(0);
+            if (first instanceof AssistantMessage am
+                    && am.getToolCalls() != null && !am.getToolCalls().isEmpty()
+                    && messages.size() > 2
+                    && messages.get(1) instanceof ToolResponseMessage) {
+                messages.remove(0);
+                messages.remove(0);
+            } else {
+                messages.remove(0);
+                while (!messages.isEmpty() && messages.get(0) instanceof ToolResponseMessage && messages.size() > 2) {
+                    messages.remove(0);
+                }
+            }
+        }
+    }
+
+    private int computeTotalChars(List<Message> messages) {
+        int total = 0;
+        for (Message msg : messages) {
+            if (msg instanceof ToolResponseMessage trm) {
+                for (ToolResponseMessage.ToolResponse resp : trm.getResponses()) {
+                    if (resp.responseData() != null) {
+                        total += resp.responseData().length();
+                    }
+                }
+            } else if (msg.getText() != null) {
+                total += msg.getText().length();
+            }
+        }
+        return total;
     }
 }

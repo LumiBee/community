@@ -559,10 +559,12 @@ public class KnowledgeBaseService {
             String splitterVersion) {
         List<KnowledgeDocument> existingList = findExistingDocuments(userId, sourceName, docType, articleId);
         KnowledgeDocument existing = existingList.isEmpty() ? null : existingList.get(0);
+        Set<String> oldChunkIds = new HashSet<>();
         for (KnowledgeDocument oldDoc : existingList) {
-            deleteVectorsSafely(vectorStore, parseChunkIds(oldDoc.getChunkIds()));
+            oldChunkIds.addAll(parseChunkIds(oldDoc.getChunkIds()));
         }
 
+        String visibility = "article".equals(docType) ? "public" : "private";
         List<String> chunkIds = new ArrayList<>();
         int total = chunkedDocuments.size();
         for (int i = 0; i < total; i++) {
@@ -570,6 +572,7 @@ public class KnowledgeBaseService {
             doc.getMetadata().put("user_id", String.valueOf(userId));
             doc.getMetadata().put("source_filename", sourceName);
             doc.getMetadata().put("doc_type", docType);
+            doc.getMetadata().put("visibility", visibility);
             doc.getMetadata().put("embedding_model", embeddingModel);
             doc.getMetadata().put("splitter_version", splitterVersion);
             doc.getMetadata().putIfAbsent("chunk_index", i);
@@ -592,18 +595,30 @@ public class KnowledgeBaseService {
             initializer.ensureIkSubfieldIfNeeded();
         }
 
+        // 先写新向量再持久化 MySQL 事务；若 MySQL 回滚则补偿删除新写入的向量，避免旧向量已被删除且新向量变孤儿切片
         TransactionTemplate txTemplate = transactionTemplateProvider != null
                 ? transactionTemplateProvider.getIfAvailable()
                 : null;
-        KnowledgeDocument saved = txTemplate != null
-                ? txTemplate.execute(status -> persistDocumentMetadataInTx(
-                        existingList, existing, userId, sourceName, docType, articleId,
-                        parentChunks, chunkedDocuments.size(), chunkIds, fileSize, splitterVersion))
-                : persistDocumentMetadataInTx(
-                        existingList, existing, userId, sourceName, docType, articleId,
-                        parentChunks, chunkedDocuments.size(), chunkIds, fileSize, splitterVersion);
+        KnowledgeDocument saved;
+        try {
+            saved = txTemplate != null
+                    ? txTemplate.execute(status -> persistDocumentMetadataInTx(
+                            existingList, existing, userId, sourceName, docType, articleId,
+                            parentChunks, chunkedDocuments.size(), chunkIds, fileSize, splitterVersion))
+                    : persistDocumentMetadataInTx(
+                            existingList, existing, userId, sourceName, docType, articleId,
+                            parentChunks, chunkedDocuments.size(), chunkIds, fileSize, splitterVersion);
+        } catch (RuntimeException ex) {
+            deleteVectorsSafely(vectorStore, chunkIds);
+            throw ex;
+        }
 
-        invalidateRetrievalCache(userId);
+        oldChunkIds.removeAll(new HashSet<>(chunkIds));
+        if (!oldChunkIds.isEmpty()) {
+            deleteVectorsSafely(vectorStore, new ArrayList<>(oldChunkIds));
+        }
+
+        invalidateRetrievalCache(userId, "article".equals(docType));
         return saved;
     }
 
@@ -699,12 +714,15 @@ public class KnowledgeBaseService {
         }
     }
 
-    private void invalidateRetrievalCache(Long userId) {
+    private void invalidateRetrievalCache(Long userId, boolean includeCommunity) {
         RagRetrievalCacheService cacheService = retrievalCacheServiceProvider != null
                 ? retrievalCacheServiceProvider.getIfAvailable()
                 : null;
         if (cacheService != null) {
             cacheService.invalidateUserCache(userId);
+            if (includeCommunity) {
+                cacheService.invalidateCommunityCache();
+            }
         }
     }
 
@@ -772,7 +790,7 @@ public class KnowledgeBaseService {
         deleteExistingParentChunks(userId, existing.getSourceName(), existing.getDocType(), existing.getArticleId());
         deleteKnowledgeGraph(userId, existing.getSourceName());
         knowledgeDocumentMapper.deleteById(docId);
-        invalidateRetrievalCache(userId);
+        invalidateRetrievalCache(userId, "article".equals(existing.getDocType()));
         return true;
     }
 
@@ -805,7 +823,7 @@ public class KnowledgeBaseService {
             knowledgeDocumentMapper.deleteById(doc.getId());
         }
         deleteExistingParentChunks(userId, null, "article", articleId);
-        invalidateRetrievalCache(userId);
+        invalidateRetrievalCache(userId, true);
         return true;
     }
 

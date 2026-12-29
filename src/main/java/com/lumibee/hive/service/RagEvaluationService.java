@@ -44,7 +44,8 @@ import java.util.regex.Pattern;
 @Log4j2
 public class RagEvaluationService {
 
-    private static final List<String> DEFAULT_MODES = List.of("bm25", "naive", "hybrid", "rerank", "advanced");
+    private static final List<String> DEFAULT_MODES = List.of(
+            "bm25", "naive", "hybrid", "rerank", "advanced_no_graph", "advanced");
     private static final Pattern JSON_BLOCK_PATTERN = Pattern.compile("\\{[\\s\\S]*\\}");
     private static final int MAX_ASYNC_JOBS = 30;
     private static final ExecutorService EVAL_EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
@@ -503,11 +504,13 @@ public class RagEvaluationService {
 
             String answer = chatService.generateSingleTurnAnswer(evalCase.getQuestion(), docs, citations);
             StringBuilder contextBuilder = new StringBuilder();
-            for (int i = 0; i < Math.min(4, docs.size()); i++) {
+            for (int i = 0; i < docs.size(); i++) {
+                String sourceLabel = (i < citations.size()) ? citations.get(i).getSourceName() : "文档";
                 String snippet = docs.get(i).getText() != null ? docs.get(i).getText() : "";
-                contextBuilder.append("[").append(i + 1).append("] ")
-                        .append(snippet.length() > 500 ? snippet.substring(0, 500) : snippet)
-                        .append("\n");
+                String bounded = snippet.length() > 2000 ? snippet.substring(0, 2000) : snippet;
+                contextBuilder.append("[").append(i + 1).append("] 来源：《").append(sourceLabel).append("》\n")
+                        .append(bounded)
+                        .append("\n\n");
             }
             String contextPreview = contextBuilder.isEmpty() ? "(空，未召回任何片段)" : contextBuilder.toString();
 

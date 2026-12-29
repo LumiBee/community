@@ -6,10 +6,10 @@ LumiBee Hive 是一个基于 **Spring Boot 3.5 + Java 21** 构建的技术博客
 
 - **安全认证**: 基于 Spring Security、JWT 与 GitHub OAuth2（HMAC-SHA256 签名 Cookie）的无状态认证授权，支持按用户/IP 的 AI 概览缓存与限流防护。
 - **高效数据持久化**: 使用 MySQL 8、MyBatis-Plus、Druid 连接池与 Flyway 数据库版本迁移（`V1`~`V13`）。
-- **真二级缓存与高并发保护**: 融合 **L1 Caffeine 本地缓存 + L2 Redis 分布式缓存**，通过 Redis Pub/Sub 广播跨节点 L1 失效事件；结合分层随机偏移 TTL、白名单多态序列化、Redisson 分布式锁防缓存击穿与热点计数器异步落库。
-- **全文检索与向量存储**: 内置 `elasticsearch-analysis-ik` 中文分词插件，支撑社区文章全文搜索与知识库文档向量检索，并在无 ES 环境下自动延迟初始化并降级至 MySQL。
-- **Advanced RAG 与在线消融评测**: 基于 Spring AI 对接通义千问与硅基流动重排模型，支持 PDF/DOCX/MD/TXT 解析、Parent-Child 父子切片、`QueryRouter` 零延迟路由、多轮查询改写、ES IK BM25 + 向量 + 领域词典轻量实体图谱 RRF 融合、双通道 Cross-Encoder 重排与 Jaccard-MMR 去重、基于用户版本号 `O(1)` 失效的检索缓存，以及 44 题（含物联网 MQTT/CoAP/Modbus/ESP32/STM32 专题）6 策略在线消融评测与 LLMOps 观测。
-- **多助手智能体与社区互动**: 提供按用户隔离的 Java 学习指导、基于 ReAct 与工具安全沙箱的 BeeManus 智能体（支持社区检索、个人知识库检索等工具），以及文章发布/草稿、评论、收藏夹、作品集、关注/粉丝、签到及站内私信。
+- **真二级缓存与高并发保护**: 融合 **L1 Caffeine 本地缓存 + L2 Redis 分布式缓存**，通过 Redis Pub/Sub 广播跨节点 L1 失效事件；结合请求级防御性浅拷贝、本地热点计数快照、分层随机偏移 TTL、白名单多态序列化、Redisson 分布式锁防缓存击穿与热点计数器异步落库。
+- **全文检索与向量存储**: 内置 `elasticsearch-analysis-ik` 中文分词插件，支撑社区文章全文搜索与知识库文档向量检索，并在无 ES 环境下自动延迟初始化并降级至 MySQL；支持 ES-MySQL Saga 补偿写入一致性。
+- **Advanced RAG 与在线消融评测**: 基于 Spring AI 对接通义千问与硅基流动重排模型，支持 PDF/DOCX/MD/TXT 解析与个人+社区公开双域联合检索、Parent-Child 父子切片（含短父切片邻接聚合）、`QueryRouter` 零延迟路由（含 `MULTI_HOP` 并行子问题拆解）、多轮上下文改写 + 自适应 CRAG 症状回退、ES IK BM25 + 向量 + 开放启发式 & Entity IDF 轻量图谱 RRF 融合、双通道 Cross-Encoder 重排、真实分数与多源分散感知 MMR 去重、基于用户/社区版本号 `O(1)` 失效的检索缓存，以及 44 题（含物联网 MQTT/CoAP/Modbus/ESP32/STM32 专题）6 策略在线消融评测与全上下文声明忠实度评估。
+- **多助手智能体与物联网工程工具**: 提供按用户隔离的 Java 学习指导、支持多轮会话持久化与上下文裁剪/20s 工具超时保护的 BeeManus 智能体（集成个人/社区双域知识检索、Modbus-RTU CRC-16/0xA001 帧解码校验、MQTT 通配符/KeepAlive/CleanSession 排障诊断工具），以及文章发布/草稿、评论、收藏夹、作品集、关注/粉丝、签到及站内私信。
 - **可观测性与 API 文档**: 集成 OpenAPI 3 (Swagger UI)、Spring Boot Actuator 与 Prometheus 指标采集。
 
 ## 🛠️ 技术栈

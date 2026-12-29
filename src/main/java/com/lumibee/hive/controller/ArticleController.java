@@ -122,12 +122,9 @@ public class ArticleController {
             return ResponseEntity.notFound().build();
         }
 
-        // 获取文章的总收藏数
-        int favoriteCount = articleService.getFavoriteCount(article.getArticleId());
-        article.setFavoriteCount(favoriteCount);
-
-        // 获取文章的编辑时间
-        article.setGmtModified(articleService.getArticleGmtModified(article.getArticleId()));
+        if (article.getFavoriteCount() == null) {
+            article.setFavoriteCount(articleService.getFavoriteCount(article.getArticleId()));
+        }
 
         if (user != null) {
             // 检查用户是否点赞

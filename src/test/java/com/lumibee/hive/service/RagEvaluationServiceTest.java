@@ -148,5 +148,52 @@ class RagEvaluationServiceTest {
         assertEquals(1, metrics.getCategoryMetrics().get("out_of_domain").getOutOfDomainCases());
         org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.never())
                 .get(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyLong());
+        org.mockito.Mockito.verify(cacheService, org.mockito.Mockito.never())
+                .get(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyBoolean(), org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void judgeEvaluationCoversAllFiveCitationsWithoutTruncatingFifthSource() {
+        RagChatService chatService = mock(RagChatService.class);
+        org.springframework.ai.chat.client.ChatClient.Builder builder = mock(org.springframework.ai.chat.client.ChatClient.Builder.class);
+        org.springframework.ai.chat.client.ChatClient judgeClient = mock(org.springframework.ai.chat.client.ChatClient.class);
+        org.springframework.ai.chat.client.ChatClient.ChatClientRequestSpec reqSpec = mock(org.springframework.ai.chat.client.ChatClient.ChatClientRequestSpec.class);
+        org.springframework.ai.chat.client.ChatClient.CallResponseSpec callSpec = mock(org.springframework.ai.chat.client.ChatClient.CallResponseSpec.class);
+
+        when(builder.build()).thenReturn(judgeClient);
+        when(judgeClient.prompt()).thenReturn(reqSpec);
+        when(reqSpec.system(any(String.class))).thenReturn(reqSpec);
+        org.mockito.ArgumentCaptor<String> userInputCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(reqSpec.user(userInputCaptor.capture())).thenReturn(reqSpec);
+        when(reqSpec.call()).thenReturn(callSpec);
+        when(callSpec.content()).thenReturn(
+                "{\"totalClaims\": 2, \"supportedClaims\": 2, \"unsupportedClaims\": [], \"faithfulness\": 5, \"answerRelevance\": 5, \"refusalCorrect\": true, \"reason\": \"全部命中\"}");
+
+        when(chatService.generateSingleTurnAnswer(any(), any(), any())).thenReturn("完整回答 [5]");
+
+        VectorStore vectorStore = mock(VectorStore.class);
+        List<Document> fiveDocs = List.of(
+                new Document("d1", "片段一", Map.of("source_filename", "doc1.md")),
+                new Document("d2", "片段二", Map.of("source_filename", "doc2.md")),
+                new Document("d3", "片段三", Map.of("source_filename", "doc3.md")),
+                new Document("d4", "片段四", Map.of("source_filename", "doc4.md")),
+                new Document("d5", "第五篇核心结论包含关键数据 0xA001", Map.of("source_filename", "doc5.md")));
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(fiveDocs);
+
+        RagEvaluationService service = new RagEvaluationService(
+                providerOf(vectorStore),
+                new HybridRagRetriever(providerOf(null)),
+                providerOf(chatService),
+                providerOf(builder),
+                providerOf(null),
+                new ObjectMapper());
+
+        RagEvaluationService.EvalCase c1 = new RagEvaluationService.EvalCase(
+                "q1", "exact_term", "校验码计算", List.of("doc5.md"), List.of("0xA001"), true);
+
+        service.evaluate(1L, List.of("naive"), List.of(c1), 5, true, 1);
+        String sentToJudge = userInputCaptor.getValue();
+        assertTrue(sentToJudge.contains("[5] 来源：《doc5.md》"));
+        assertTrue(sentToJudge.contains("第五篇核心结论包含关键数据 0xA001"));
     }
 }

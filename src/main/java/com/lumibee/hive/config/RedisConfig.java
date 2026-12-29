@@ -101,7 +101,7 @@ public class RedisConfig {
                 .withCacheConfiguration("articles::list::search",
                         createCacheConfig(Duration.ofMinutes(5), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("articles::list::popular",
-                        createCacheConfig(Duration.ofHours(2), stringSerializer, jsonSerializer))
+                        createCacheConfig(Duration.ofMinutes(10), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("articles::list::featured",
                         createCacheConfig(Duration.ofHours(2), stringSerializer, jsonSerializer))
                 .withCacheConfiguration("articles::list::portfolio",

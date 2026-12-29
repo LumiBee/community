@@ -42,6 +42,7 @@ public class ToolRegistration {
                 vectorStoreProvider, hybridRagRetrieverProvider.getIfAvailable());
         CommunityArticleSearchTool communityArticleSearchTool = new CommunityArticleSearchTool(
                 articleRepositoryProvider, articleMapperProvider);
+        IotProtocolDiagnosticTool iotProtocolDiagnosticTool = new IotProtocolDiagnosticTool();
         TerminateTool terminateTool = new TerminateTool();
         // 注意：出于生产安全考虑，移除 TerminalOperationTool，防止 AI Agent 触发任意命令执行 (RCE)
         return ToolCallbacks.from(
@@ -54,6 +55,7 @@ public class ToolRegistration {
             weatherQueryTool,
             knowledgeBaseTool,
             communityArticleSearchTool,
+            iotProtocolDiagnosticTool,
             terminateTool
         );
     }

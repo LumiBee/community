@@ -12,9 +12,13 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import com.lumibee.hive.agent.BeeManus;
 import com.lumibee.hive.agent.JavaApp;
 import com.lumibee.hive.model.User;
+import com.lumibee.hive.service.RagConversationService;
 import com.lumibee.hive.service.UserService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.RequestParam;
 import java.security.Principal;
+import java.util.List;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -39,6 +43,9 @@ public class AiAgentController {
 
     @Autowired(required = false)
     private UserService userService;
+
+    @Autowired(required = false)
+    private ObjectProvider<RagConversationService> ragConversationServiceProvider;
 
     @GetMapping("/java_guider/chat/sync")
     @Operation(summary = "Java指导同步对话", description = "与Java指导AI进行同步对话")
@@ -75,10 +82,20 @@ public class AiAgentController {
     })
     public SseEmitter doChatWithManus(
             @Parameter(description = "对话消息") String message,
+            @RequestParam(value = "conversationId", required = false) String conversationId,
             @AuthenticationPrincipal Principal principal) {
         User currentUser = userService != null ? userService.getCurrentUserFromPrincipal(principal) : null;
         Long userId = currentUser != null ? currentUser.getId() : null;
         BeeManus beeManus = new BeeManus(allTools, chatModel);
+        RagConversationService convService = ragConversationServiceProvider != null
+                ? ragConversationServiceProvider.getIfAvailable()
+                : null;
+        if (convService != null && conversationId != null && !conversationId.isBlank()) {
+            String sessionKey = convService.buildSessionKey(userId, conversationId);
+            beeManus.loadHistory(convService.getRecentTurns(sessionKey, 4));
+            beeManus.onTurnCompleted(answer -> convService.appendTurn(
+                    userId, conversationId, "manus", message, answer, null, List.of()));
+        }
         return beeManus.runStream(message, userId);
     }
 }

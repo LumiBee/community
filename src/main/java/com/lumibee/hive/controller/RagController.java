@@ -239,6 +239,7 @@ public class RagController {
             @RequestParam(value = "mode", defaultValue = "advanced") String mode,
             @RequestParam(value = "conversationId", required = false) String conversationId,
             @RequestParam(value = "articleId", required = false) Integer articleId,
+            @RequestParam(value = "includeCommunity", defaultValue = "false") boolean includeCommunity,
             @AuthenticationPrincipal Principal principal) {
 
         SseEmitter emitter = new SseEmitter(300_000L);
@@ -275,7 +276,7 @@ public class RagController {
             safeSendEvent(emitter, "status", Map.of("stage", "retrieving", "message", "正在检索知识库并重排上下文..."), terminated, cleanup);
 
             RagChatService.RagStreamSession session = ragChatService.createRagStreamSession(
-                    question, userId, fileName, mode, conversationId, articleId);
+                    question, userId, fileName, mode, conversationId, articleId, includeCommunity);
 
             if (terminated.get()) {
                 return;
@@ -455,6 +456,24 @@ public class RagController {
     }
 
     /**
+     * 基于存量父级切片重建当前用户的实体关系图谱
+     */
+    @PostMapping("/graph/rebuild")
+    public ResponseEntity<?> rebuildKnowledgeGraph(@AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "请先登录"));
+        }
+        KnowledgeGraphService graphService = knowledgeGraphServiceProvider != null
+                ? knowledgeGraphServiceProvider.getIfAvailable()
+                : null;
+        if (graphService == null) {
+            return ResponseEntity.ok(Map.of("documentsReindexed", 0, "totalEdges", 0));
+        }
+        return ResponseEntity.ok(graphService.rebuildUserGraphFromParentChunks(currentUser.getId()));
+    }
+
+    /**
      * 查询当前用户个人知识库的轻量实体关系图谱摘要
      */
     @GetMapping("/graph")
@@ -626,7 +645,7 @@ public class RagController {
                 includeGenerationEval = b;
             }
             if (body.get("generationSampleLimit") instanceof Number n) {
-                generationSampleLimit = Math.max(1, Math.min(12, n.intValue()));
+                generationSampleLimit = Math.max(1, Math.min(44, n.intValue()));
             }
             if (body.get("modes") instanceof List<?> rawModes) {
                 modes = rawModes.stream().map(String::valueOf).toList();

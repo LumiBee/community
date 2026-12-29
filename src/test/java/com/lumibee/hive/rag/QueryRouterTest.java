@@ -32,5 +32,15 @@ class QueryRouterTest {
                 router.route("它的过期时间怎么设置？", "Redis.pdf", List.of("用户: 分布式锁怎么实现")));
         assertEquals(QueryRouter.RouteType.SEMANTIC_COMPLEX,
                 router.route("为什么创建收藏夹后前端页面不马上显示？", null, List.of()));
+        assertEquals(QueryRouter.RouteType.SEMANTIC_COMPLEX,
+                router.route("Redis 持久化机制中 RDB 和 AOF 各有什么特点和适用场景？", null, List.of()));
+    }
+
+    @Test
+    void decomposesMultiHopQueriesWithoutLlmLatency() {
+        String q = "在博客系统高并发发布和读取场景中，Redisson 分布式锁和 Redis 分级 TTL 缓存清理是如何配合保障一致性的？";
+        assertEquals(QueryRouter.RouteType.MULTI_HOP, router.route(q, null, List.of()));
+        List<String> subQueries = router.decomposeMultiHop(q);
+        assertEquals(true, subQueries.size() >= 2);
     }
 }

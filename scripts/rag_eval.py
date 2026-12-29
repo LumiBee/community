@@ -278,11 +278,18 @@ def main():
     parser.add_argument("--output", default="rag_eval_report.csv")
     args = parser.parse_args()
 
+    raw_modes = []
+    for item in args.modes:
+        for part in item.split(","):
+            cleaned = part.strip()
+            if cleaned:
+                raw_modes.append(cleaned)
+
     if args.task == "async":
         run_async_eval(
             args.base_url,
             args.token,
-            args.modes,
+            raw_modes or DEFAULT_MODES,
             args.top_k,
             args.include_gen,
             args.gen_limit,

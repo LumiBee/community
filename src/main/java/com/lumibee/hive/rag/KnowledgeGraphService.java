@@ -40,6 +40,17 @@ public class KnowledgeGraphService {
     private static final Pattern SENTENCE_SPLIT_PATTERN = Pattern.compile("[。！？!?；;\\r\\n]+");
     private static final Pattern ANNOTATION_PATTERN = Pattern.compile("@[A-Za-z_][A-Za-z0-9_]{2,}");
     private static final Pattern CAMEL_IDENT_PATTERN = Pattern.compile("\\b[A-Z][a-zA-Z0-9]{2,}(?:[A-Z][a-zA-Z0-9]+)+\\b");
+    private static final Pattern BACKTICK_CODE_PATTERN = Pattern.compile("`([^`\\r\\n]{2,32})`");
+    private static final Pattern UPPER_OR_HYPHEN_TECH_PATTERN = Pattern.compile(
+            "\\b(?:[A-Z][A-Z0-9_]{1,15}(?:-[A-Z0-9]{1,10})*|[A-Za-z]{2,}-[A-Za-z0-9_-]{2,22})\\b");
+    private static final Pattern ZH_OPEN_TECH_PHRASE_PATTERN = Pattern.compile(
+            "([\\u4e00-\\u9fa5]{1,5}(?:模式|机制|协议|算法|架构|缓存|索引|拦截器|过滤器链|过滤器|加载器|连接池|线程池|事务|切片|向量|图谱|网关|寄存器|传感器|功耗|重连|队列|集群|哨兵|持久化|序列化|分布式锁|互斥锁|代理))");
+    private static final Pattern ZH_LEADING_STOP_PATTERN = Pattern.compile(
+            "^(?:的|了|和|与|在|是|把|将|对|从|中|等|及|或|个|种|该|本|各|其|为|配合|使用|通过|基于|采用|预防)+");
+    private static final Set<String> UPPER_STOP_WORDS = Set.of(
+            "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH",
+            "NULL", "TRUE", "FALSE", "THE", "AND", "FOR", "WITH", "FROM",
+            "INTO", "THIS", "THAT", "UTF-8", "TODO", "NOTE", "INFO", "WARN", "ERROR");
     private static final Pattern TECH_ACRONYM_PATTERN = Pattern.compile(
             "\\b(Redis|Redisson|MySQL|Elasticsearch|Spring\\s*Boot|Spring\\s*Security|Spring\\s*AI|MyBatis-Plus|JWT|Docker|JVM|CORS|WAF|SSE|RRF|HNSW|BM25|OAuth2|Flyway|Jackson|OkHttp|RDB|AOF|HPA|Kubernetes|Rust|PyTorch|MQTT|CoAP|Modbus|LwM2M|WebSocket|TCP|UDP|HTTP|ESP32|STM32|LoRa|ZigBee|BLE|Protobuf|gRPC|Kafka|Nginx)\\b",
             Pattern.CASE_INSENSITIVE);
@@ -110,9 +121,14 @@ public class KnowledgeGraphService {
     }
 
     /**
-     * 基于 1-hop / 2-hop 子图扩散检索跨文档关联父级切片。
+     * 基于 1-hop / 2-hop 子图扩散检索跨文档关联父级切片，并引入 Entity IDF 衰减抑制高频泛词霸榜。
      */
     public List<Document> expandMultiHopContext(Long userId, String query, String fileName, int limit) {
+        return expandMultiHopContext(userId, query, fileName, limit, false);
+    }
+
+    public List<Document> expandMultiHopContext(
+            Long userId, String query, String fileName, int limit, boolean includeCommunity) {
         RagEntityEdgeMapper edgeMapper = edgeMapperProvider != null ? edgeMapperProvider.getIfAvailable() : null;
         RagParentChunkMapper parentMapper = parentChunkMapperProvider != null ? parentChunkMapperProvider.getIfAvailable() : null;
         if (edgeMapper == null || parentMapper == null || userId == null || query == null || query.isBlank()) {
@@ -125,39 +141,70 @@ public class KnowledgeGraphService {
         }
 
         try {
-            List<RagEntityEdge> hop1 = queryEdgesByEntities(edgeMapper, userId, seeds, fileName, 80);
+            List<RagEntityEdge> hop1 = queryEdgesByEntities(edgeMapper, userId, seeds, fileName, 80, includeCommunity);
             if (hop1.isEmpty()) {
                 return List.of();
+            }
+
+            Map<String, Set<String>> entityDocFreq = new HashMap<>();
+            for (RagEntityEdge edge : hop1) {
+                if (edge.getSourceFilename() == null) {
+                    continue;
+                }
+                if (edge.getSourceEntity() != null) {
+                    entityDocFreq.computeIfAbsent(edge.getSourceEntity(), k -> new HashSet<>())
+                            .add(edge.getSourceFilename());
+                }
+                if (edge.getTargetEntity() != null) {
+                    entityDocFreq.computeIfAbsent(edge.getTargetEntity(), k -> new HashSet<>())
+                            .add(edge.getSourceFilename());
+                }
             }
 
             Map<String, Double> parentScore = new HashMap<>();
             Map<String, Set<String>> parentMatchedEntities = new HashMap<>();
             Set<String> seedSet = new HashSet<>(seeds);
-            Set<String> hop1Neighbors = new LinkedHashSet<>();
+            Map<String, Double> neighborIdf = new LinkedHashMap<>();
 
             for (RagEntityEdge edge : hop1) {
-                double w = (edge.getWeight() != null ? edge.getWeight() : 1.0) * 1.5;
+                double srcIdf = computeEntityIdf(entityDocFreq.get(edge.getSourceEntity()));
+                double dstIdf = computeEntityIdf(entityDocFreq.get(edge.getTargetEntity()));
+                double avgIdf = 0.5 * (srcIdf + dstIdf);
+                double w = (edge.getWeight() != null ? edge.getWeight() : 1.0) * 1.5 * avgIdf;
                 if (edge.getParentKey() != null) {
                     parentScore.merge(edge.getParentKey(), w, Double::sum);
                     parentMatchedEntities.computeIfAbsent(edge.getParentKey(), k -> new HashSet<>())
                             .add(edge.getSourceEntity());
                     parentMatchedEntities.get(edge.getParentKey()).add(edge.getTargetEntity());
                 }
-                if (!seedSet.contains(edge.getSourceEntity())) {
-                    hop1Neighbors.add(edge.getSourceEntity());
+                if (edge.getSourceEntity() != null && !seedSet.contains(edge.getSourceEntity())) {
+                    neighborIdf.putIfAbsent(edge.getSourceEntity(), srcIdf);
                 }
-                if (!seedSet.contains(edge.getTargetEntity())) {
-                    hop1Neighbors.add(edge.getTargetEntity());
+                if (edge.getTargetEntity() != null && !seedSet.contains(edge.getTargetEntity())) {
+                    neighborIdf.putIfAbsent(edge.getTargetEntity(), dstIdf);
                 }
             }
 
-            if (!hop1Neighbors.isEmpty()) {
-                List<String> hop2Seeds = hop1Neighbors.stream().limit(6).toList();
-                List<RagEntityEdge> hop2 = queryEdgesByEntities(edgeMapper, userId, hop2Seeds, fileName, 60);
+            if (!neighborIdf.isEmpty()) {
+                List<String> hop2Seeds = neighborIdf.entrySet().stream()
+                        .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
+                        .limit(6)
+                        .map(Map.Entry::getKey)
+                        .toList();
+                List<RagEntityEdge> hop2 = queryEdgesByEntities(edgeMapper, userId, hop2Seeds, fileName, 60, includeCommunity);
                 for (RagEntityEdge edge : hop2) {
                     if (edge.getParentKey() != null) {
-                        double w = (edge.getWeight() != null ? edge.getWeight() : 1.0) * 0.7;
+                        double avgIdf = 0.5 * (computeEntityIdf(entityDocFreq.get(edge.getSourceEntity()))
+                                + computeEntityIdf(entityDocFreq.get(edge.getTargetEntity())));
+                        double w = (edge.getWeight() != null ? edge.getWeight() : 1.0) * 0.7 * avgIdf;
                         parentScore.merge(edge.getParentKey(), w, Double::sum);
+                        Set<String> matchedSet = parentMatchedEntities.computeIfAbsent(edge.getParentKey(), k -> new HashSet<>());
+                        if (edge.getSourceEntity() != null) {
+                            matchedSet.add(edge.getSourceEntity());
+                        }
+                        if (edge.getTargetEntity() != null) {
+                            matchedSet.add(edge.getTargetEntity());
+                        }
                     }
                 }
             }
@@ -166,7 +213,12 @@ public class KnowledgeGraphService {
                 return List.of();
             }
 
+            boolean preferMultiEntityBridges = seeds.size() >= 2 && parentScore.keySet().stream()
+                    .anyMatch(k -> parentMatchedEntities.getOrDefault(k, Set.of()).size() >= 2);
+
             List<String> rankedKeys = parentScore.entrySet().stream()
+                    .filter(e -> !preferMultiEntityBridges
+                            || parentMatchedEntities.getOrDefault(e.getKey(), Set.of()).size() >= 2)
                     .sorted((a, b) -> {
                         int entCmp = Integer.compare(
                                 parentMatchedEntities.getOrDefault(b.getKey(), Set.of()).size(),
@@ -216,6 +268,73 @@ public class KnowledgeGraphService {
             log.debug("KnowledgeGraph 多跳检索跳过: {}", e.getMessage());
             return List.of();
         }
+    }
+
+    /**
+     * 基于存量父级切片表离线重建用户全部文档的实体关系图谱（零 Embedding Token 消耗）。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> rebuildUserGraphFromParentChunks(Long userId) {
+        RagEntityEdgeMapper edgeMapper = edgeMapperProvider != null ? edgeMapperProvider.getIfAvailable() : null;
+        RagParentChunkMapper parentMapper = parentChunkMapperProvider != null ? parentChunkMapperProvider.getIfAvailable() : null;
+        if (edgeMapper == null || parentMapper == null || userId == null) {
+            return Map.of("documentsReindexed", 0, "totalEdges", 0);
+        }
+
+        List<RagParentChunk> chunks = parentMapper.selectList(
+                new LambdaQueryWrapper<RagParentChunk>()
+                        .eq(RagParentChunk::getUserId, userId)
+                        .orderByAsc(RagParentChunk::getSourceFilename)
+                        .orderByAsc(RagParentChunk::getChunkOrder));
+        if (chunks == null || chunks.isEmpty()) {
+            return Map.of("documentsReindexed", 0, "totalEdges", 0);
+        }
+
+        Map<String, List<MarkdownSectionSplitter.ParentChunk>> bySource = new LinkedHashMap<>();
+        for (RagParentChunk row : chunks) {
+            if (row.getSourceFilename() == null || row.getContent() == null) {
+                continue;
+            }
+            bySource.computeIfAbsent(row.getSourceFilename(), k -> new ArrayList<>())
+                    .add(new MarkdownSectionSplitter.ParentChunk(
+                            row.getParentKey(),
+                            row.getSectionTitle(),
+                            row.getPageNumber(),
+                            row.getChunkOrder() != null ? row.getChunkOrder() : 0,
+                            row.getContent()));
+        }
+
+        edgeMapper.delete(new LambdaQueryWrapper<RagEntityEdge>().eq(RagEntityEdge::getUserId, userId));
+        LocalDateTime now = LocalDateTime.now();
+        List<RagEntityEdge> allEdges = new ArrayList<>();
+        for (Map.Entry<String, List<MarkdownSectionSplitter.ParentChunk>> entry : bySource.entrySet()) {
+            String sourceName = entry.getKey();
+            for (MarkdownSectionSplitter.ParentChunk parent : entry.getValue()) {
+                Map<String, RagEntityEdge> dedupEdges = extractParentEdges(
+                        userId, sourceName, parent.parentKey(), parent.content(), now);
+                int addedForParent = 0;
+                for (RagEntityEdge edge : dedupEdges.values()) {
+                    if (addedForParent >= MAX_EDGES_PER_PARENT) {
+                        break;
+                    }
+                    allEdges.add(edge);
+                    addedForParent++;
+                }
+            }
+        }
+        for (int start = 0; start < allEdges.size(); start += EDGE_INSERT_BATCH_SIZE) {
+            int end = Math.min(allEdges.size(), start + EDGE_INSERT_BATCH_SIZE);
+            edgeMapper.insertBatch(allEdges.subList(start, end));
+        }
+
+        return Map.of(
+                "documentsReindexed", bySource.size(),
+                "totalEdges", allEdges.size());
+    }
+
+    private double computeEntityIdf(Set<String> docs) {
+        int df = docs != null ? docs.size() : 1;
+        return 1.0 / (1.0 + Math.log1p(Math.max(0, df - 1)));
     }
 
     public Map<String, Object> getUserGraphSummary(Long userId, int edgeLimit) {
@@ -288,9 +407,31 @@ public class KnowledgeGraphService {
         while (techMatcher.find()) {
             entities.add(techMatcher.group().replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT));
         }
+        Matcher codeMatcher = BACKTICK_CODE_PATTERN.matcher(text);
+        while (codeMatcher.find()) {
+            String sym = codeMatcher.group(1).trim();
+            if (!sym.contains(" ") && !sym.matches("^[\\d._-]+$")) {
+                entities.add(sym.toLowerCase(Locale.ROOT));
+            }
+        }
+        Matcher upperMatcher = UPPER_OR_HYPHEN_TECH_PATTERN.matcher(text);
+        while (upperMatcher.find()) {
+            String token = upperMatcher.group().trim();
+            String upper = token.toUpperCase(Locale.ROOT);
+            if (!UPPER_STOP_WORDS.contains(upper) && !token.matches("^[0-9-]+$")) {
+                entities.add(token.toLowerCase(Locale.ROOT));
+            }
+        }
         for (String term : ZH_DOMAIN_TERMS) {
             if (text.contains(term)) {
                 entities.add(term);
+            }
+        }
+        Matcher zhOpenMatcher = ZH_OPEN_TECH_PHRASE_PATTERN.matcher(text);
+        while (zhOpenMatcher.find()) {
+            String cleaned = ZH_LEADING_STOP_PATTERN.matcher(zhOpenMatcher.group(1)).replaceFirst("");
+            if (cleaned.length() >= 3 && cleaned.length() <= 8) {
+                entities.add(cleaned);
             }
         }
 
@@ -430,10 +571,17 @@ public class KnowledgeGraphService {
             Long userId,
             List<String> entities,
             String fileName,
-            int limit) {
-        LambdaQueryWrapper<RagEntityEdge> wrapper = new LambdaQueryWrapper<RagEntityEdge>()
-                .eq(RagEntityEdge::getUserId, userId)
-                .and(w -> w.in(RagEntityEdge::getSourceEntity, entities).or().in(RagEntityEdge::getTargetEntity, entities));
+            int limit,
+            boolean includeCommunity) {
+        LambdaQueryWrapper<RagEntityEdge> wrapper = new LambdaQueryWrapper<RagEntityEdge>();
+        if (includeCommunity) {
+            wrapper.and(w -> w.eq(RagEntityEdge::getUserId, userId)
+                    .or()
+                    .like(RagEntityEdge::getParentKey, ":article:"));
+        } else {
+            wrapper.eq(RagEntityEdge::getUserId, userId);
+        }
+        wrapper.and(w -> w.in(RagEntityEdge::getSourceEntity, entities).or().in(RagEntityEdge::getTargetEntity, entities));
         if (fileName != null && !fileName.isBlank()) {
             wrapper.eq(RagEntityEdge::getSourceFilename, fileName);
         }

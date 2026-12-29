@@ -33,6 +33,14 @@ public class QueryRewriter {
             4. 只输出改写后的独立检索问句本身，不要解释、不加前缀，长度不超过 120 字。
             """;
 
+    private static final String SYMPTOM_EXPANSION_SYSTEM = """
+            你是一个计算机与物联网系统故障排查检索专家。用户输入了一句偏口语化的故障现象描述，尚未命中专有技术术语。
+            请保留原问题的核心动作与对象词汇，同时补充 2~4 个最可能对应的底层技术机理或专业概念关键词（例如：异步竞态条件、状态未同步、缓存未失效、事务未提交、心跳超时）。
+            要求：
+            1. 使用中文输出一行简洁检索词（用空格分隔原问题关键词与扩展术语），总长度不超过 80 字。
+            2. 不要输出解释说明、序号或引号。
+            """;
+
     private final ChatClient chatClient;
 
     public QueryRewriter(ChatModel dashScopeChatModel) {
@@ -41,6 +49,22 @@ public class QueryRewriter {
 
     public String rewriteQuery(String prompt) {
         return rewriteQueryWithHistory(prompt, List.of());
+    }
+
+    public String expandSymptomQuery(String question) {
+        if (question == null || question.isBlank()) {
+            return question;
+        }
+        String rewritten = chatClient.prompt()
+                .system(SYMPTOM_EXPANSION_SYSTEM)
+                .user(question)
+                .call()
+                .content();
+        if (rewritten == null || rewritten.isBlank()) {
+            return question;
+        }
+        String cleaned = rewritten.trim().replaceAll("^[\"'「【]|[\"'」】]$", "").trim();
+        return cleaned.isEmpty() || cleaned.length() > 160 ? question : cleaned;
     }
 
     public String rewriteQueryWithHistory(String question, List<String> recentHistory) {

@@ -2,10 +2,12 @@ package com.lumibee.hive.agent;
 
 import cn.hutool.core.util.StrUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lumibee.hive.service.RagConversationService;
 import com.lumibee.hive.tools.AgentUserContext;
 import lombok.Data;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
 import org.springframework.ai.chat.messages.UserMessage;
@@ -39,6 +41,31 @@ public abstract class BaseAgent {
     private ChatClient chatClient;
     private List<Message> messageList = new ArrayList<>();
     private int duplicateThreshold = 2;
+    private Consumer<String> turnCompletedCallback;
+
+    public void loadHistory(List<RagConversationService.ChatTurn> turns) {
+        if (turns == null || turns.isEmpty()) {
+            return;
+        }
+        int start = Math.max(0, turns.size() - 4);
+        for (int i = start; i < turns.size(); i++) {
+            RagConversationService.ChatTurn turn = turns.get(i);
+            if (turn.getUserQuestion() != null && !turn.getUserQuestion().isBlank()) {
+                this.messageList.add(new UserMessage(turn.getUserQuestion()));
+            }
+            if (turn.getAssistantAnswer() != null && !turn.getAssistantAnswer().isBlank()) {
+                String ans = turn.getAssistantAnswer();
+                if (ans.length() > 600) {
+                    ans = ans.substring(0, 600) + "...";
+                }
+                this.messageList.add(new AssistantMessage(ans));
+            }
+        }
+    }
+
+    public void onTurnCompleted(Consumer<String> callback) {
+        this.turnCompletedCallback = callback;
+    }
 
     public SseEmitter runStream(String userPrompt) {
         return runStream(userPrompt, null);
@@ -91,9 +118,16 @@ public abstract class BaseAgent {
 
                 this.state = AgentState.RUNNING;
                 messageList.add(new UserMessage(userPrompt));
+                StringBuilder finalAnswerBuffer = new StringBuilder();
 
                 Consumer<AgentEvent> eventSink = event -> {
                     if (event != null && !cancelled.get()) {
+                        if ("delta".equals(event.type()) && event.payload() instanceof Map<?, ?> map) {
+                            Object txt = map.get("text");
+                            if (txt != null) {
+                                finalAnswerBuffer.append(txt);
+                            }
+                        }
                         emitEvent(emitter, event.type(), event.payload(), cancelled);
                     }
                 };
@@ -116,13 +150,21 @@ public abstract class BaseAgent {
                         if (!streamedTextInStep && (state == AgentState.FINISHED || state == AgentState.ERROR)) {
                             String fallbackText = getFallbackFinalText();
                             if (StrUtil.isNotBlank(fallbackText)) {
-                                emitEvent(emitter, "delta", Map.of("text", fallbackText), cancelled);
+                                eventSink.accept(new AgentEvent("delta", Map.of("text", fallbackText)));
                             }
                         }
                     }
 
                     if (state == AgentState.RUNNING && currentStep >= maxSteps) {
                         this.state = AgentState.FINISHED;
+                    }
+                    if (!cancelled.get() && state == AgentState.FINISHED
+                            && turnCompletedCallback != null && !finalAnswerBuffer.isEmpty()) {
+                        try {
+                            turnCompletedCallback.accept(finalAnswerBuffer.toString());
+                        } catch (Exception cbEx) {
+                            log.warn("Agent 会话持久化回调异常: {}", cbEx.getMessage());
+                        }
                     }
                     safeComplete(emitter);
                 } catch (Exception e) {

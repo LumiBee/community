@@ -320,5 +320,35 @@ class HybridRagRetrieverTest {
 
         assertEquals("advanced_no_graph", result.getMode());
         verify(graphService, never()).expandMultiHopContext(any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(graphService, never()).expandMultiHopContext(
+                any(), any(), any(), org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyBoolean());
+    }
+
+    @Test
+    void multiHopDecomposesSubQueriesAndPrioritizesMmrWithRealScores() {
+        QueryRewriter rewriter = mock(QueryRewriter.class);
+        HybridRagRetriever retriever = new HybridRagRetriever(
+                providerOf(rewriter),
+                providerOf((DashScopeRerankClient) null),
+                "hivelumi_knowledge",
+                providerOf(new QueryRouter()),
+                providerOf((RagParentChunkMapper) null),
+                providerOf((RagRetrievalCacheService) null));
+
+        Document corsDoc = new Document("c-cors", "CORS 同源策略与跨域请求头配置详解。", Map.of("source_filename", "CORS.md"));
+        Document jwtDoc = new Document("c-jwt", "JWT 无状态认证与 Spring Security 过滤器链鉴权。", Map.of("source_filename", "JWT.md"));
+
+        VectorStore vectorStore = mock(VectorStore.class);
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of(corsDoc, jwtDoc));
+
+        HybridRagRetriever.RetrievalResult result = retriever.retrieve(
+                vectorStore,
+                "结合前后端分离的 CORS 约束与 JWT 无状态认证机制，请求在 Spring Security 过滤器链中是如何被鉴权放行的？",
+                1L, null, "advanced_no_graph", List.of(), 5, true, true);
+
+        assertEquals("MULTI_HOP", result.getRouteType());
+        verify(rewriter, never()).rewriteQuery(any());
+        verify(rewriter, never()).rewriteQueryWithHistory(any(), any());
+        assertEquals(2, result.getDocuments().size());
     }
 }

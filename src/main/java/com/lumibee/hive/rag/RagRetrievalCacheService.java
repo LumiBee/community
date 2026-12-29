@@ -29,6 +29,7 @@ import java.util.Map;
 public class RagRetrievalCacheService {
 
     private static final String VERSION_KEY_PREFIX = "hive:rag:kb:ver:";
+    private static final String COMMUNITY_VERSION_KEY = "hive:rag:kb:ver:community";
     private static final String CACHE_KEY_PREFIX = "hive:rag:ret:cache:";
     private static final Duration CACHE_TTL = Duration.ofMinutes(30);
     private static final Duration VERSION_TTL = Duration.ofDays(30);
@@ -86,6 +87,19 @@ public class RagRetrievalCacheService {
         }
     }
 
+    public void invalidateCommunityCache() {
+        StringRedisTemplate redis = redisTemplateProvider != null ? redisTemplateProvider.getIfAvailable() : null;
+        if (redis == null) {
+            return;
+        }
+        try {
+            redis.opsForValue().increment(COMMUNITY_VERSION_KEY);
+            redis.expire(COMMUNITY_VERSION_KEY, VERSION_TTL);
+        } catch (Exception e) {
+            log.debug("递增社区 RAG 缓存版本失败（已忽略）: {}", e.getMessage());
+        }
+    }
+
     public HybridRagRetriever.RetrievalResult get(
             Long userId,
             String fileName,
@@ -93,12 +107,23 @@ public class RagRetrievalCacheService {
             String question,
             int topK,
             long startNanos) {
+        return get(userId, fileName, mode, question, topK, false, startNanos);
+    }
+
+    public HybridRagRetriever.RetrievalResult get(
+            Long userId,
+            String fileName,
+            String mode,
+            String question,
+            int topK,
+            boolean includeCommunity,
+            long startNanos) {
         StringRedisTemplate redis = redisTemplateProvider != null ? redisTemplateProvider.getIfAvailable() : null;
         if (redis == null || question == null || question.isBlank()) {
             return null;
         }
         try {
-            String key = buildCacheKey(redis, userId, fileName, mode, question, topK);
+            String key = buildCacheKey(redis, userId, fileName, mode, question, topK, includeCommunity);
             String json = redis.opsForValue().get(key);
             if (json == null || json.isBlank()) {
                 return null;
@@ -143,12 +168,23 @@ public class RagRetrievalCacheService {
             String question,
             int topK,
             HybridRagRetriever.RetrievalResult result) {
+        put(userId, fileName, mode, question, topK, false, result);
+    }
+
+    public void put(
+            Long userId,
+            String fileName,
+            String mode,
+            String question,
+            int topK,
+            boolean includeCommunity,
+            HybridRagRetriever.RetrievalResult result) {
         StringRedisTemplate redis = redisTemplateProvider != null ? redisTemplateProvider.getIfAvailable() : null;
         if (redis == null || result == null || question == null || question.isBlank()) {
             return;
         }
         try {
-            String key = buildCacheKey(redis, userId, fileName, mode, question, topK);
+            String key = buildCacheKey(redis, userId, fileName, mode, question, topK, includeCommunity);
             List<CachedDoc> docs = new ArrayList<>();
             if (result.getDocuments() != null) {
                 for (Document doc : result.getDocuments()) {
@@ -178,7 +214,8 @@ public class RagRetrievalCacheService {
             String fileName,
             String mode,
             String question,
-            int topK) {
+            int topK,
+            boolean includeCommunity) {
         String userScope = userId != null ? String.valueOf(userId) : "anon";
         String version = "0";
         if (userId != null) {
@@ -187,9 +224,17 @@ public class RagRetrievalCacheService {
                 version = v;
             }
         }
+        String communityVersion = "0";
+        if (includeCommunity) {
+            String cv = redis.opsForValue().get(COMMUNITY_VERSION_KEY);
+            if (cv != null && !cv.isBlank()) {
+                communityVersion = cv;
+            }
+        }
         String normalizedQuery = question.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         String scopeFile = fileName != null ? fileName.trim() : "";
-        String raw = userScope + "|" + version + "|" + mode + "|" + topK + "|" + scopeFile + "|" + normalizedQuery;
+        String raw = userScope + "|" + version + "|" + includeCommunity + ":" + communityVersion
+                + "|" + mode + "|" + topK + "|" + scopeFile + "|" + normalizedQuery;
         return CACHE_KEY_PREFIX + userScope + ":" + version + ":" + sha256Hex(raw);
     }
 

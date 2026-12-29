@@ -151,10 +151,6 @@ public class RagChatService {
         return createRagStreamSession(question, userId, fileName, requestedMode, conversationId, null);
     }
 
-    /**
-     * 执行多轮上下文感知的 RAG 检索（bm25 / naive / hybrid / rerank / advanced），
-     * 支持按 articleId 直接进入站内文章伴读模式（自动回退至文章原文结构化切片）。
-     */
     public RagStreamSession createRagStreamSession(
             String question,
             Long userId,
@@ -162,6 +158,21 @@ public class RagChatService {
             String requestedMode,
             String conversationId,
             Integer articleId) {
+        return createRagStreamSession(question, userId, fileName, requestedMode, conversationId, articleId, false);
+    }
+
+    /**
+     * 执行多轮上下文感知的 RAG 检索（bm25 / naive / hybrid / rerank / advanced），
+     * 支持按 articleId 直接进入站内文章伴读模式或按 includeCommunity 联合检索个人私有库与社区公开文章。
+     */
+    public RagStreamSession createRagStreamSession(
+            String question,
+            Long userId,
+            String fileName,
+            String requestedMode,
+            String conversationId,
+            Integer articleId,
+            boolean includeCommunity) {
 
         String mode = (requestedMode == null || requestedMode.isBlank()) ? "advanced" : requestedMode.trim().toLowerCase();
         String sessionKey = buildSessionKey(userId, conversationId);
@@ -191,7 +202,7 @@ public class RagChatService {
 
             try {
                 retrieval = hybridRagRetriever.retrieve(
-                        vectorStore, question, userId, fileName, mode, historyStrings, 5);
+                        vectorStore, question, userId, fileName, mode, historyStrings, 5, false, includeCommunity);
             } catch (Exception e) {
                 log.warn("Elasticsearch 检索失败: {}", e.getMessage());
                 return degradedSession(question, mode,

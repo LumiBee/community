@@ -140,4 +140,65 @@ class KnowledgeGraphServiceTest {
                         && "缓存击穿".equals(e.getTargetEntity())
                         && "CAUSES".equals(e.getRelation())));
     }
+
+    @Test
+    void extractsOpenHeuristicEntitiesAndAppliesEntityIdfDecay() {
+        RagEntityEdgeMapper edgeMapper = mock(RagEntityEdgeMapper.class);
+        RagParentChunkMapper parentMapper = mock(RagParentChunkMapper.class);
+        KnowledgeGraphService service = new KnowledgeGraphService(providerOf(edgeMapper), providerOf(parentMapper));
+
+        List<String> openEntities = service.extractEntities(
+                "使用 `ThreadLocalRandom` 与 TLS-PSK 配合令牌桶算法，预防 RS-485 网关并发限流异常。");
+        assertTrue(openEntities.contains("threadlocalrandom"));
+        assertTrue(openEntities.contains("tls-psk"));
+        assertTrue(openEntities.contains("rs-485"));
+        assertTrue(openEntities.contains("令牌桶算法"));
+
+        RagEntityEdge commonEdge = new RagEntityEdge();
+        commonEdge.setSourceEntity("redis");
+        commonEdge.setTargetEntity("分布式锁");
+        commonEdge.setRelation("CO_OCCURS");
+        commonEdge.setParentKey("p-common");
+        commonEdge.setSourceFilename("八股.md");
+        commonEdge.setWeight(1.0);
+
+        RagEntityEdge commonOtherDoc = new RagEntityEdge();
+        commonOtherDoc.setSourceEntity("redis");
+        commonOtherDoc.setTargetEntity("持久机制");
+        commonOtherDoc.setRelation("CO_OCCURS");
+        commonOtherDoc.setParentKey("p-other");
+        commonOtherDoc.setSourceFilename("Redis07.md");
+        commonOtherDoc.setWeight(1.0);
+
+        RagEntityEdge rareEdge = new RagEntityEdge();
+        rareEdge.setSourceEntity("redisson");
+        rareEdge.setTargetEntity("分布式锁");
+        rareEdge.setRelation("SOLVES");
+        rareEdge.setParentKey("p-rare");
+        rareEdge.setSourceFilename("分布式锁使用指南.md");
+        rareEdge.setWeight(1.0);
+
+        when(edgeMapper.selectList(any())).thenReturn(List.of(commonEdge, commonOtherDoc, rareEdge), List.of());
+
+        RagParentChunk commonChunk = new RagParentChunk();
+        commonChunk.setParentKey("p-common");
+        commonChunk.setUserId(1L);
+        commonChunk.setDocType("markdown");
+        commonChunk.setSourceFilename("八股.md");
+        commonChunk.setContent("泛化面试综述。");
+
+        RagParentChunk rareChunk = new RagParentChunk();
+        rareChunk.setParentKey("p-rare");
+        rareChunk.setUserId(1L);
+        rareChunk.setDocType("markdown");
+        rareChunk.setSourceFilename("分布式锁使用指南.md");
+        rareChunk.setContent("Redisson 看门狗机制。");
+
+        when(parentMapper.selectList(any())).thenReturn(List.of(commonChunk, rareChunk));
+
+        List<Document> docs = service.expandMultiHopContext(
+                1L, "Redis 和 Redisson 如何协同分布式锁？", null, 5, true);
+        assertEquals(2, docs.size());
+        assertEquals("p-rare", docs.get(0).getId());
+    }
 }

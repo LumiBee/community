@@ -27,10 +27,15 @@ public class KnowledgeBaseTool {
         this.hybridRagRetriever = hybridRagRetriever;
     }
 
-    @Tool(description = "Search the current user's personal RAG knowledge base (uploaded PDFs, Markdown, Word documents, and synced personal articles) using hybrid vector + BM25 + rerank retrieval. Use this whenever the user asks about their own notes, uploaded files, or past technical articles.")
+    public String searchPersonalKnowledgeBase(String query, String fileName) {
+        return searchPersonalKnowledgeBase(query, fileName, Boolean.TRUE);
+    }
+
+    @Tool(description = "Search the user's personal RAG knowledge base (and optionally community published technical articles) using hybrid vector + BM25 + graph + rerank retrieval. Use this whenever the user asks about technical notes, uploaded files, or community engineering tutorials.")
     public String searchPersonalKnowledgeBase(
             @ToolParam(description = "Search question or technical keywords in Chinese or English") String query,
-            @ToolParam(description = "Optional specific document filename to restrict search scope; pass empty string for full knowledge base search", required = false) String fileName) {
+            @ToolParam(description = "Optional specific document filename to restrict search scope; pass empty string for full knowledge base search", required = false) String fileName,
+            @ToolParam(description = "Whether to also include community published technical articles (defaults to true)", required = false) Boolean includeCommunity) {
         if (query == null || query.isBlank()) {
             return "检索关键词不能为空。";
         }
@@ -44,9 +49,10 @@ public class KnowledgeBaseTool {
         }
 
         String scopedFile = (fileName != null && !fileName.isBlank()) ? fileName.trim() : null;
+        boolean searchCommunity = includeCommunity == null || includeCommunity;
         try {
             HybridRagRetriever.RetrievalResult result = hybridRagRetriever.retrieve(
-                    vectorStore, query.trim(), userId, scopedFile, "advanced", List.of(), 5);
+                    vectorStore, query.trim(), userId, scopedFile, "advanced", List.of(), 5, false, searchCommunity);
             List<Document> docs = result.getDocuments();
             if (docs == null || docs.isEmpty()) {
                 return "个人知识库中未检索到与「" + query + "」高度相关的内容。";
