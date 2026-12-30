@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
 @Log4j2
 public class SecurityConfig {
 
-    @Value("${app.cors.allowed-origins:https://www.hivelumi.com,https://hivelumi.com,https://api.hivelumi.com,http://localhost:3000,http://localhost:8090}")
+    @Value("${app.cors.allowed-origins:https://www.hivelumi.com,https://hivelumi.com,https://api.hivelumi.com,http://localhost:3000,http://localhost:8090,http://127.0.0.1:3000,http://127.0.0.1:8090}")
     private String allowedOriginsRaw;
 
     @Value("${app.frontend.base-url:http://localhost:3000}")

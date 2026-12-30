@@ -202,6 +202,27 @@ public class UserController {
         }
     }
 
+    @GetMapping("/profile")
+    @Operation(summary = "获取当前用户资料", description = "返回当前登录用户的安全资料信息")
+    public ResponseEntity<Map<String, Object>> getCurrentProfile(@AuthenticationPrincipal Principal principal) {
+        User currentUser = userService.getCurrentUserFromPrincipal(principal);
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(Map.of("success", false, "message", "用户未登录"));
+        }
+        Map<String, Object> profile = new HashMap<>();
+        profile.put("id", currentUser.getId() != null ? String.valueOf(currentUser.getId()) : null);
+        profile.put("name", currentUser.getName());
+        profile.put("email", currentUser.getEmail());
+        profile.put("avatarUrl", currentUser.getAvatarUrl());
+        profile.put("bio", currentUser.getBio());
+        profile.put("role", currentUser.getRole());
+        profile.put("points", currentUser.getPoints());
+        profile.put("backgroundImgUrl", currentUser.getBackgroundImgUrl());
+        profile.put("success", true);
+        return ResponseEntity.ok(profile);
+    }
+
     /**
      * 更新用户资料
      */
