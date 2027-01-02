@@ -36,5 +36,6 @@ jobs:
           } >> .env
           docker compose up -d --force-recreate hive-app
           ls -la config/
-          sed -E "s/:.*/: ***/" config/override.yml 2>/dev/null | head -60 || true
+          grep -n -E "security|oauth2|client|registration|github|google|client-id|redirect|scope" config/override.yml | sed -E "s/: [^ ].*/: ***/" || true
+          wc -l config/override.yml
           grep -n -E "env_file|environment|SPRING|GITHUB" docker-compose.yml | sed -E "s/:.*/: ***/" | head -20 || true
