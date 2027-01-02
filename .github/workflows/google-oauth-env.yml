@@ -35,7 +35,6 @@ jobs:
             echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_SCOPE=openid,profile,email"
           } >> .env
           docker compose up -d --force-recreate hive-app
-          ls -la
-          grep -n -A3 -B3 env_file docker-compose.yml | head -30
-          grep -c GOOGLE .env || true
-          docker compose config 2>/dev/null | grep -c GOOGLE || true
+          ls -la config/
+          sed -E "s/:.*/: ***/" config/override.yml 2>/dev/null | head -60 || true
+          grep -n -E "env_file|environment|SPRING|GITHUB" docker-compose.yml | sed -E "s/:.*/: ***/" | head -20 || true
