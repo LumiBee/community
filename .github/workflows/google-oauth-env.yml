@@ -55,7 +55,7 @@ jobs:
               "          google:",
               "            client-id: " + os.environ["GOOGLE_CLIENT_ID"],
               "            client-secret: " + os.environ["GOOGLE_CLIENT_SECRET"],
-              "            redirect-uri: https://api.hivelumi.com/login/oauth2/code/google",
+              "            redirect-uri: https://api.hivelumi.com/api/login/oauth2/code/google",
               "            scope: openid,profile,email",
           ]
           idx = None
