@@ -35,3 +35,6 @@ jobs:
             echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_SCOPE=openid,profile,email"
           } >> .env
           docker compose up -d --force-recreate hive-app
+          sleep 25
+          docker compose logs --tail=120 hive-app 2>&1 | grep -i -E "oauth|google|error|exception|started" | tail -40 || true
+          docker compose exec -T hive-app sh -c "env | grep -c GOOGLE" || true
