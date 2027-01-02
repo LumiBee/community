@@ -34,6 +34,44 @@ jobs:
             echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_REDIRECT_URI=https://api.hivelumi.com/api/login/oauth2/code/google"
             echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_SCOPE=openid,profile,email"
           } >> .env
+          python3 - << "PYEOF2"
+          import os, pathlib, re
+          p = pathlib.Path("config/override.yml")
+          lines = p.read_text().splitlines()
+          # remove existing google block (10-space indent google: plus deeper lines)
+          out = []
+          skip = False
+          for line in lines:
+              if re.match(r"^          google:\s*$", line):
+                  skip = True
+                  continue
+              if skip:
+                  if re.match(r"^            ", line):
+                      continue
+                  skip = False
+              out.append(line)
+          lines = out
+          block = [
+              "          google:",
+              "            client-id: " + os.environ["GOOGLE_CLIENT_ID"],
+              "            client-secret: " + os.environ["GOOGLE_CLIENT_SECRET"],
+              "            redirect-uri: https://api.hivelumi.com/login/oauth2/code/google",
+              "            scope: openid,profile,email",
+          ]
+          idx = None
+          in_github = False
+          for i, line in enumerate(lines):
+              if re.match(r"^          github:\s*$", line):
+                  in_github = True
+                  continue
+              if in_github and "redirect-uri:" in line:
+                  idx = i + 1
+                  break
+          assert idx is not None, "github redirect-uri not found"
+          lines[idx:idx] = block
+          p.write_text("\n".join(lines) + "\n")
+          print("override.yml google registration inserted")
+          PYEOF2
           docker compose up -d --force-recreate hive-app
           ls -la config/
           grep -n -E "security|oauth2|client|registration|github|google|client-id|redirect|scope" config/override.yml | sed -E "s/: [^ ].*/: ***/" || true
