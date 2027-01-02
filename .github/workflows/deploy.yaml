@@ -44,13 +44,29 @@ jobs:
 
     - name: SSH Remote Deploy
       uses: appleboy/ssh-action@v1.2.0
+      env:
+        GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+        GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       with:
         host: ${{ secrets.SERVER_HOST }}
         username: ${{ secrets.SERVER_USER || 'root' }}
         key: ${{ secrets.SERVER_SSH_KEY }}
+        envs: GOOGLE_CLIENT_ID,GOOGLE_CLIENT_SECRET
         script: |
           set -euo pipefail
           cd /opt/community
+          # Upsert Google OAuth env vars into server .env (values from Actions secrets)
+          touch .env
+          sed -i "/^GOOGLE_CLIENT_ID=/d;/^GOOGLE_CLIENT_SECRET=/d;/^GOOGLE_REDIRECT_URI=/d;/^SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_/d" .env
+          {
+            echo "GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID"
+            echo "GOOGLE_CLIENT_SECRET=$GOOGLE_CLIENT_SECRET"
+            echo "GOOGLE_REDIRECT_URI=https://api.hivelumi.com/api/login/oauth2/code/google"
+            echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID"
+            echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_CLIENT_SECRET=$GOOGLE_CLIENT_SECRET"
+            echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_REDIRECT_URI=https://api.hivelumi.com/api/login/oauth2/code/google"
+            echo "SPRING_SECURITY_OAUTH2_CLIENT_REGISTRATION_GOOGLE_SCOPE=openid,profile,email"
+          } >> .env
           docker compose pull hive-app
           docker compose up -d hive-app
           docker image prune -f

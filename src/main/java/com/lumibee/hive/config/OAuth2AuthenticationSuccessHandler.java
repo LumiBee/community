@@ -42,16 +42,21 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
     public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response,
                                         Authentication authentication) throws IOException, ServletException {
         OAuth2User oauth2User = (OAuth2User) authentication.getPrincipal();
-        String githubId = oauth2User.getName();
+        String registrationId = null;
+        if (authentication instanceof org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken token) {
+            registrationId = token.getAuthorizedClientRegistrationId();
+        }
+        boolean isGoogle = "google".equalsIgnoreCase(registrationId);
+        String providerId = (isGoogle ? "google_" : "") + oauth2User.getName();
         String login = oauth2User.getAttribute("login");
         String displayName = oauth2User.getAttribute("name");
         String effectiveName = (displayName != null && !displayName.isBlank())
                 ? displayName.trim()
-                : (login != null && !login.isBlank() ? login.trim() : "github_" + githubId);
+                : (login != null && !login.isBlank() ? login.trim() : (isGoogle ? "google_" : "github_") + oauth2User.getName());
         String email = oauth2User.getAttribute("email");
-        String avatarUrl = oauth2User.getAttribute("avatar_url");
+        String avatarUrl = oauth2User.getAttribute(isGoogle ? "picture" : "avatar_url");
 
-        User user = userService.findOrCreateUser(githubId, effectiveName, email, avatarUrl);
+        User user = userService.findOrCreateUser(providerId, effectiveName, email, avatarUrl);
         log.info("OAuth2 登录成功，userId={}, username={}", user.getId(), user.getName());
 
         String token = jwtUtil.generateToken(user.getId(), user.getName());
